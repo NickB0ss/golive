@@ -4650,6 +4650,13 @@
 
     settingsPanes.stats.innerHTML = `
       <div class="settings__block">
+        <label class="opt">
+          <span class="opt__text"><span class="opt__title">${t('ui.diag.prioridadeGpu')}</span>
+            <span class="opt__desc">${t('ui.diag.prioridadeGpuAjuda')}</span></span>
+          <input id="settings-gpu-priority" class="switch" type="checkbox" />
+        </label>
+      </div>
+      <div class="settings__block">
         <p class="field__help">${t('ui.diag.numerosAjuda')}</p>
         <div id="settings-stats-body" class="stats"></div>
       </div>
@@ -4663,6 +4670,7 @@
     renderProfilePreview(config);
     $('settings-sounds').checked = config.soundsEnabled;
     $('settings-live-notify').checked = config.liveNotifyEnabled;
+    $('settings-gpu-priority').checked = config.gpuPriority;
 
     $('settings-profile-name').addEventListener('input', (event) => {
       deps.onNameChange(event.target.value);
@@ -4688,6 +4696,9 @@
     idiomaSel.addEventListener('change', () => deps.onIdiomaChange(idiomaSel.value));
     $('settings-live-notify').addEventListener('change', () => {
       deps.onLiveNotifyChange($('settings-live-notify').checked);
+    });
+    $('settings-gpu-priority').addEventListener('change', () => {
+      deps.onGpuPriorityChange($('settings-gpu-priority').checked);
     });
 
     // Nomes, estados e motivos do historico de sons chegam como codigos tecnicos (sound.js e

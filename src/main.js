@@ -285,7 +285,10 @@ aplicarFlagsChromium(app.commandLine, logger);
 // Prioridade de GPU/CPU dos processos do app enquanto ha video correndo (a
 // mesma regra do keep-awake). Sem isto, um jogo com a GPU em 99% deixa a
 // captura e o encode na fila atras dele. Ver src/main/gpupriority.js.
-// GOLIVE_PRIORIDADE_GPU=off desliga; =realtime mede a classe mais alta.
+// Desligada por padrao (P0.3): a pessoa liga em Configuracoes > Diagnostico
+// (IPC 'gpu:prioridade'). GOLIVE_PRIORIDADE_GPU, quando definida, manda sobre a
+// opcao: =off desliga, =high liga, =realtime mede a classe mais alta.
+const modoPrioridadeGpuAmbiente = lerModoPrioridadeGpu(process.env.GOLIVE_PRIORIDADE_GPU);
 const prioridadeGpu = criarPrioridadeGpu({
   addon: audioAddon,
   listarProcessos: () => app.getAppMetrics(),
@@ -297,7 +300,7 @@ const prioridadeGpu = criarPrioridadeGpu({
     }
   },
   logger,
-  modo: lerModoPrioridadeGpu(process.env.GOLIVE_PRIORIDADE_GPU),
+  modo: modoPrioridadeGpuAmbiente || 'off',
 });
 // O crashpad precisa nascer antes do ready e antes de qualquer renderer; sem
 // upload, ele so deixa os .dmp locais para a proxima investigacao.
@@ -1431,6 +1434,14 @@ ipcMain.on('power:keep-awake', (event, state) => {
   if (typeof inRoom !== 'boolean' || typeof sharing !== 'boolean' || typeof watching !== 'boolean') return;
   keepAwakeState = { inRoom, sharing, watching };
   applyKeepAwake();
+});
+
+// Opcao "Prioridade de GPU" das Configuracoes. O renderer manda o valor
+// salvo ao abrir e a cada troca; a variavel de ambiente, se existe, vence.
+ipcMain.on('gpu:prioridade', (event, ligada) => {
+  if (event.sender !== win?.webContents || typeof ligada !== 'boolean') return;
+  if (modoPrioridadeGpuAmbiente) return;
+  prioridadeGpu.definirModo(ligada ? 'high' : 'off');
 });
 
 ipcMain.handle('app:version', () => app.getVersion());

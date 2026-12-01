@@ -92,7 +92,11 @@ boas-vindas; marcar `golive:tour:v1` como visto antes de navegar (como o agente 
    1. `npm ci` e `npm run build:native`: o addon e o `golive-media.exe` precisam compilar e ligar
       (D-11; conferir que o exe não puxa `node.lib` nem o hook de delay-load). Rodar
       `build\Release\golive-media.exe --segundos 2` e `npm test` (os testes do exe deixam de pular).
+      **Feito em 01/12/2026** (MSVC 14.44): compila sem warnings, o exe só importa `KERNEL32.dll`,
+      `npm test` 2756/2756 sem pulados. Registro no plano e em D-11.
    2. P0.1 e P0.2 do plano (linha `[gpu] prioridade` no log; A/B com jogo real).
+      **P0.1 feito em 01/12/2026**: HIGH aplicado sem administrador; renderer recusado pelo
+      sandbox (esperado, agora `sem-contexto(sandbox)` no log). Falta o P0.2.
    3. Roteiro de PCs reais das correções (abaixo).
    4. Se tudo passar: P0.4 (bump de versão, `npm run release:check`, release) — as correções
       da auditoria saem juntas.

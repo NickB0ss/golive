@@ -31,6 +31,8 @@
   localStorage.setItem('golive', config.serialize(cfg)); // grava de imediato -- garante que um clientId novo sobrevive ao proximo reinicio
   theme.apply(cfg.theme); // antes de qualquer render -- e o que evita um flash do tema padrao
   sound.setEnabled(cfg.soundsEnabled); // aplica a preferencia salva antes de qualquer som tocar
+  // O main nasce com a prioridade de GPU desligada; a opcao salva vale ja.
+  window.golive?.setPrioridadeGpu?.(cfg.gpuPriority === true);
 
   function playSoundEvent(event, context) {
     const name = soundevents.soundForEvent(event, context);
@@ -1033,6 +1035,11 @@
       onLiveNotifyChange: (enabled) => {
         cfg = { ...cfg, liveNotifyEnabled: enabled };
         persist();
+      },
+      onGpuPriorityChange: (enabled) => {
+        cfg = { ...cfg, gpuPriority: enabled };
+        persist();
+        window.golive.setPrioridadeGpu?.(enabled);
       },
       getRecentSounds: () => sound.getRecent(),
       onTestSounds: async (onProgress) => {
