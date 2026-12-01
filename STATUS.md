@@ -3,11 +3,21 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 01/12/2026 — versão 0.29.0
+
+Lançada a 0.29.0 com as correções da auditoria de 25/11 e a prioridade de GPU como opção
+(Configurações → Diagnóstico, desligada por padrão). No teste com Dead by Daylight (P0.2) a
+prioridade alta subiu a captura de ~33 para ~35 fps e tirou ~10 fps do jogo; nos dois modos a
+captura fica em 30–35 fps, então o problema dos jogos pesados depende da Fase 1 do pipeline
+nativo (captura nativa, P1.2 em diante, precisa de Windows). O `ws` foi para 8.23.1 por causa de
+um DoS no servidor da sala. O roteiro de PCs reais das correções da auditoria
+(`docs/2026-11-27-continuar-daqui.md`) não foi rodado antes do lançamento.
+
 ## Rodada de 25 a 27/11/2026 — auditoria completa e pipeline nativo adiantado
 
 **Comece por `docs/2026-11-27-continuar-daqui.md`** (passagem completa para a próxima sessão).
 
-Ainda não lançado. Uma auditoria do app inteiro achou 45 bugs com reprodução (servidor de
+Lançado na 0.29.0 (01/12). Uma auditoria do app inteiro achou 45 bugs com reprodução (servidor de
 sinalização, main/nativo, mídia e rede do renderer, Mesa) e todos foram corrigidos com teste
 de regressão; os relatórios estão em `docs/auditoria-2026-11-25/`. Os mais graves: servidor da
 sala derrubável por memória e liderança tomável depois da migração, relay escondido deixando as
