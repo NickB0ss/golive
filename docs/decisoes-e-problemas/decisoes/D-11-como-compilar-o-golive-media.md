@@ -3,7 +3,7 @@ tipo: decisao
 id: D-11
 titulo: "golive-media compilado como segundo target do binding.gyp"
 data: 2026-11-25
-status: proposta, confirmar com MSVC no Windows
+status: validada (MSVC 14.44, Windows 11, 01/12/2026)
 fase: 1
 tags: [golive, transmissao, build]
 aliases: [D-11]
@@ -42,8 +42,12 @@ O caminho `_WIN32` do código foi conferido com MinGW (`-static`), não com MSVC
   e exigi-lo no `dist` é o P4.1.
 - Nos Windows, `ExceptionHandling: 1` e `/std:c++20` repetidos no target novo, porque
   `msvs_settings` não é herdado entre targets.
-- Pendente no Windows com MSVC: confirmar que o `common.gypi` não injeta `node.lib` nem o
-  hook de delay-load no exe, e que ele roda sem o Node instalado.
+- Conferido no Windows com MSVC (01/12/2026, Build Tools 2022, toolset 14.44.35207, SDK
+  10.0.26100): `npm run build:native` gera o addon e o exe sem warnings nem erros (o
+  `patch-clangcl-toolset.js` não precisou trocar nada com Node 26). `dumpbin /dependents` do exe
+  lista só `KERNEL32.dll`: sem `node.lib`, sem `node.exe` e sem o hook de delay-load, portanto
+  roda sem o Node instalado. `golive-media.exe --segundos 2` imprime 2 linhas JSON e sai com 0
+  (com o stdin aberto; com o stdin em EOF ele sai antes, como manda o protocolo).
 
 ## Ligações
 [[D-03-processo-auxiliar-golive-media|D-03]] · [[D-04-so-apis-do-windows|D-04]] · [[2026-11-25-pipeline-nativo|Plano do pipeline nativo]] (P1.1)

@@ -9,7 +9,11 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. O passo atual é o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
+2. **01/12/2026 (noite):** P0.2 feito em parte (1 rodada off e 1 high com Dead by Daylight;
+   ver Registro e [[P-01-gpu-saturada-pelo-jogo|P-01]]). HIGH ajuda pouco e custa ~10 fps no jogo; a
+   captura fica em 30–35 fps nos dois modos. **P0.3 decidido:** prioridade desligada por padrão,
+   com opção em Configurações → Diagnóstico. Próximo: P0.4 (lançar) e a Fase 1 (P1.2), que
+   precisa de Windows. **01/12/2026:** P0.1 concluído no Windows (ver Registro). Texto anterior: o passo atual era o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
    na nuvem (27/11); P2.3 e P2.4 ficaram prontos em JS (27/11). Falta portar o buffer de
    reenvio para C++ (P2.3). Sem Windows, o próximo é esse porte; depois o P2.6 precisa de Windows. Ver `docs/2026-11-27-continuar-daqui.md`.
    O passo de medição continua sendo o **P0.1**. Os passos de código só começam depois de
@@ -55,22 +59,29 @@ Código: `native/src/gpu_priority.cc`, `src/main/gpupriority.js`, ligação em
 - **O que faz:** gera o `golive_audio.node` com a função nova e confirma que
   a prioridade é aplicada de verdade.
 - **Passos:**
-  - [ ] `npm run build:native` no Windows (MSVC). Só a sintaxe foi conferida com MinGW.
-  - [ ] `npm start`, entrar numa sala e compartilhar a tela.
-  - [ ] Achar no log a linha `[gpu] prioridade high: …` e conferir `ok(lida=4)` no `GPU` e no `Browser`.
-  - [ ] Parar de compartilhar e conferir `[gpu] prioridade normal restaurada em N processo(s)`.
+  - [x] `npm run build:native` no Windows (MSVC). Compilou em 01/12/2026 (MSVC 14.44), ver Registro.
+  - [x] `npm start`, entrar numa sala e compartilhar a tela.
+  - [x] Achar no log a linha `[gpu] prioridade high: …` e conferir `ok(lida=4)` no `GPU` e no `Browser`.
+  - [x] Parar de compartilhar e conferir `[gpu] prioridade normal restaurada em N processo(s)`.
   - [ ] Opcional: conferir no Process Explorer a prioridade "Acima do normal" nos processos do app.
 - **Se falhar:** `falhou(0xc0000061)` é falta de privilégio; testar como
   administrador e registrar em [[P-08-prioridade-high-pode-exigir-privilegio|P-08]]. `sem-acesso(win32=5)` em algum
   processo é o sandbox do Chromium recusando `OpenProcess`; anotar qual tipo.
-- **Pronto quando:** a linha aparece com `ok` no `GPU`, no `Browser` e no renderer principal.
+- **Pronto quando:** a linha aparece com `ok` no `GPU` e no `Browser`, e `cpu=ok` no renderer principal.
+  (Corrigido em 01/12/2026: o renderer roda com win32k travado e o D3DKMT o recusa com
+  `0xc000000d`; isso é esperado, porque quem manda trabalho à GPU é o processo de GPU. O log
+  mostra `gpu=sem-contexto(sandbox)` nele.)
 
 ### P0.2 — Medição A/B com jogo real
 - **O que faz:** mede se a prioridade melhora o FPS entregue e quanto custa no jogo.
 - **Passos:**
-  - [ ] Cenário: 2 PCs, 1080p60, Fortnite e Dead by Daylight, GPU perto de 99%.
+  - [x] Cenário: 2 PCs, 1080p60, Fortnite e Dead by Daylight, GPU perto de 99%.
+        (01/12: só Dead by Daylight; uso de GPU não anotado.)
   - [ ] Rodar com `GOLIVE_PRIORIDADE_GPU=off` (3×) e sem a variável (3×).
-  - [ ] Anotar por rodada: `cap=` médio da linha `[diag]` na origem, FPS recebido, FPS do jogo.
+        (01/12: 1× cada; o dono parou aí.)
+  - [x] Anotar por rodada: `cap=` médio da linha `[diag]` na origem, FPS recebido, FPS do jogo.
+        `node tools/ab-gpu/resumir.js <logs>` monta a tabela da origem; a linha
+        `[diag] captura-local: entrada=` mede a captura mesmo com o encode suspenso.
   - [ ] Repetir uma rodada com `GOLIVE_PRIORIDADE_GPU=realtime` só para medir (não é o padrão, ver [[D-01-prioridade-gpu-high|D-01]]).
   - [ ] Repetir uma rodada com o FPS do jogo limitado para ~85% de GPU, sem a variável.
 - **Pronto quando:** a tabela está no "Registro" deste arquivo e em [[P-01-gpu-saturada-pelo-jogo|P-01]].
@@ -80,13 +91,18 @@ Código: `native/src/gpu_priority.cc`, `src/main/gpupriority.js`, ligação em
 - **Passos:**
   - [ ] HIGH ajudou e o custo no jogo é aceitável → manter, atualizar [[D-01-prioridade-gpu-high|D-01]] para "validada".
   - [ ] HIGH não muda nada → registrar; a Fase 1 passa a ser obrigatória.
+  - [x] (01/12/2026) HIGH ajuda pouco e custa ~10 fps no jogo → desligada por padrão, opção
+        "Prioridade de GPU ao transmitir" em Configurações → Diagnóstico (`config.gpuPriority`,
+        IPC `gpu:prioridade`, `definirModo`). `GOLIVE_PRIORIDADE_GPU` manda sobre a opção.
+        A Fase 1 passa a ser obrigatória.
   - [ ] REALTIME muito melhor e sem travar → avaliar com cuidado (ver [[P-09-realtime-pode-travar-nvenc|P-09]]).
 - **Pronto quando:** [[D-01-prioridade-gpu-high|D-01]] tem status final.
 
 ### P0.4 — Lançar
 - **O que faz:** sai numa versão para os amigos usarem.
 - **Passos:**
-  - [ ] Bump de versão, `npm run release:check`, notas do release citando o custo de FPS no jogo.
+  - [ ] Bump de versão, `npm run release:check`, notas do release citando a opção nova (desligada
+        por padrão) e o custo de FPS no jogo quando ligada.
   - [ ] Opcional: mostrar no painel de estatísticas "Prioridade de GPU: alta / normal / indisponível"
         (i18n nas três línguas). Precisa de um IPC novo `gpu:prioridade-estado`.
 - **Pronto quando:** release publicado.
@@ -339,3 +355,7 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-11-27 | P2.3 (JS) | Suspeita/NACK/FEC automático no `Remontador`, `BufferReenvio` de referência, simulação: 2% de perda → 98,8–99,6% dos quadros sem keyframe (N=10 e 5, 4 sementes); sem FEC 87–94%. Falta o reenvio em C++ | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-12-01 | P2.3 (C++) | `BufferReenvio` portado para `native/media/reenvio.{h,cc}` (tempo injetado em µs, mesmos tetos e contadores do JS). `--gerar-vetores` roda 6 cenários (básico, expira, teto de NACK, teto de banda, janela que desliza, FEC e quadro guardado de novo) e o `cruzado.test.js` refaz cada passo no `reenvio.js`: saída e contadores iguais. MSVC 14.44 sem warnings. P2.3 fechado; ligar ao socket fica no P2.6 | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.2 | Pacote e remontagem em JS (`src/main/videonativo/`), empacotador e HMAC próprios em C++; 57 testes, teste cruzado C++→JS byte a byte | [[D-13-formato-do-pacote-udp\|D-13]] |
+| 2026-12-01 | P0.1 (build) / P1.1 (MSVC) | Windows 11, Node 26.13.1, Build Tools 2022 (MSVC 14.44, SDK 10.0.26100): `npm run build:native` gera `golive_audio.node` e `golive-media.exe` sem warnings; o exe só importa `KERNEL32.dll`; `--segundos 2` → 2 linhas JSON, saída 0. `npm test`: 2756 testes, 0 falhas, 0 pulados (teste cruzado C++×JS passa com o binário do MSVC). Falta o resto do P0.1 (log `[gpu] prioridade` com o app aberto) | [[D-11-como-compilar-o-golive-media\|D-11]] |
+| 2026-12-01 | P0.1 | `npm start` como usuário comum, compartilhando a tela: `gpu=ok(lida=4) cpu=ok` em Browser, GPU e nos Utility (rede, áudio, captura de vídeo); ao parar, `normal restaurada`. Os renderers (`Tab`) dão `0xc000000d` no D3DKMT (win32k travado pelo sandbox), com `cpu=ok` no principal: passou a ser registrado como `sem-contexto(sandbox)` em nível info (3 testes novos). HIGH não exigiu administrador | [[P-08-prioridade-high-pode-exigir-privilegio\|P-08]] |
+| 2026-12-01 | P0.2 (parcial) | Dead by Daylight, RTX 3060, 1080p60, 1 espectador na LAN, 1 rodada de ~10 min por modo. off: captura 32,7 fps (mín. 24), saída 30,9, escada oscilando 1080p/720p ~15 vezes. high: captura 35,3 (mín. 30), saída 35,4, escada parada em 1080p; jogo ~10 fps abaixo (relato), espectador viu 20–40 fps. Sem as 3 repetições, sem realtime e sem a rodada com FPS limitado | [[P-01-gpu-saturada-pelo-jogo\|P-01]] |
+| 2026-12-01 | P0.3 | Decisão do dono: prioridade de GPU desligada por padrão, opção nas Configurações (Diagnóstico) nas três línguas; a variável de ambiente continua mandando para medir. 4 testes novos (troca de modo em tempo real e config) | [[D-01-prioridade-gpu-high\|D-01]] |

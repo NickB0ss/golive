@@ -3,7 +3,7 @@ tipo: decisao
 id: D-01
 titulo: "Prioridade de GPU HIGH (não REALTIME) enquanto há vídeo"
 data: 2026-11-25
-status: aceita, aguarda validação no P0.2
+status: revista no P0.3 (01/12/2026) — HIGH só quando a pessoa liga a opção; desligada por padrão
 fase: 0
 tags: [golive, transmissao]
 aliases: [D-01]
@@ -34,6 +34,19 @@ utilitários, renderer principal) recebem CPU **ABOVE_NORMAL**. Ao parar, tudo v
 ## Como saber se estava errada
 O P0.2 não mostra ganho de FPS entregue com HIGH, ou mostra perda grande de FPS no jogo.
 Nesse caso registrar aqui e seguir direto para a Fase 1.
+
+## Resultado do P0.2 (01/12/2026, parcial)
+Uma rodada de cada modo com Dead by Daylight (tabela em [[P-01-gpu-saturada-pelo-jogo|P-01]]): com HIGH a
+captura subiu de 32,7 para 35,3 fps de média e o piso de 24 para 30 fps, e a qualidade parou de
+oscilar; o jogo perdeu ~10 fps. O ganho é real, mas pequeno, e a captura continua longe de 60.
+
+## Revisão no P0.3 (01/12/2026)
+Decisão do dono: a prioridade fica **desligada por padrão**. Quem quiser liga em Configurações →
+Diagnóstico ("Prioridade de GPU ao transmitir"); a opção é salva (`gpuPriority` no config do
+renderer) e chega ao main pelo IPC `gpu:prioridade`, que troca o modo na hora, inclusive no meio
+de uma transmissão (`definirModo`). `GOLIVE_PRIORIDADE_GPU`, quando definida, manda sobre a opção.
+A troca de 3 fps na transmissão por ~10 fps no jogo é ruim para a maioria; o problema de verdade
+fica para a Fase 1 (captura nativa).
 
 ## Ligações
 [[2026-11-25-pipeline-nativo|Plano do pipeline nativo]] (P0.1–P0.3) · [[D-02-prioridade-segue-keep-awake|D-02]] · [[P-01-gpu-saturada-pelo-jogo|P-01]] · [[P-08-prioridade-high-pode-exigir-privilegio|P-08]] · [[P-09-realtime-pode-travar-nvenc|P-09]]

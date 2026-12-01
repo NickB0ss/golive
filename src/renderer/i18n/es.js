@@ -380,6 +380,8 @@
     'ui.config.testarSonsAjuda': 'Reproduce cada aviso, incluso el de conversación con la ventana en foco.',
     'ui.config.ultimasTentativas': 'Últimos intentos',
     'ui.diag.numerosAjuda': 'Números de cada fuente, enviando y recibiendo. Se actualiza solo mientras está abierto.',
+    'ui.diag.prioridadeGpu': 'Prioridad de GPU al transmitir',
+    'ui.diag.prioridadeGpuAjuda': 'Da prioridad a tu transmisión cuando un juego ocupa la GPU. Ayuda poco a la imagen y el juego puede perder unos 10 FPS.',
     'ui.diag.enviarAjuda': 'Para enviarlo a quien investigue un problema.',
     'ui.diag.abrirLogs': 'Abrir carpeta de registros',
     'ui.tema.este': 'este',

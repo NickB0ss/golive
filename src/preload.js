@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('golive', {
    * sala, transmitindo, assistindo algum tile. O main decide (shouldKeepAwake
    * em src/main/awake.js) e liga/desliga o bloqueio de suspensao. */
   setKeepAwake: (state) => ipcRenderer.send('power:keep-awake', state),
+  setPrioridadeGpu: (ligada) => ipcRenderer.send('gpu:prioridade', ligada),
 
   /** Derruba a sala hospedada localmente: para o anuncio UDP e fecha o
    * servidor de sinalizacao embutido. Chamado quando o host sai da propria

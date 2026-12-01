@@ -47,6 +47,12 @@ test('soundsEnabled: default true, e preserva false quando salvo', () => {
   assert.equal(load(saved).soundsEnabled, false);
 });
 
+test('gpuPriority: desligada por padrao (P0.3), preserva true e ignora lixo', () => {
+  assert.equal(load(null).gpuPriority, false);
+  assert.equal(load(serialize({ ...DEFAULTS, gpuPriority: true })).gpuPriority, true);
+  assert.equal(load(JSON.stringify({ v: 1, gpuPriority: 'sim' })).gpuPriority, false);
+});
+
 test('config antigo sem soundsEnabled nem clientId carrega com os defaults novos, sem quebrar', () => {
   const antigo = JSON.stringify({ v: 1, name: 'Nicolas' });
   const cfg = load(antigo);
