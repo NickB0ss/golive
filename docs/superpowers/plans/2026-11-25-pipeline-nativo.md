@@ -217,9 +217,9 @@ Decisões: [[D-06-transporte-udp-proprio|D-06]], [[D-07-decode-webcodecs-no-rece
 ### P2.3 — Recuperação de perda
 - **O que faz:** recupera pacote perdido sem pedir keyframe a toda hora.
 - **Passos:**
-  - [ ] Buffer de reenvio no exe (últimos ~300 ms). **Referência em JS pronta**
-        (`src/main/videonativo/reenvio.js`, com os tetos da 5.3); falta portar para C++ e ligar ao
-        socket do exe (P2.6 junta os dois lados).
+  - [x] Buffer de reenvio no exe (últimos ~300 ms). Referência em JS (`src/main/videonativo/reenvio.js`)
+        portada para C++ em 01/12/2026 (`native/media/reenvio.*`), com teste cruzado passo a passo.
+        Falta só ligar ao socket do exe, o que o P2.6 faz ao juntar os dois lados.
   - [x] Receptor pede `NACK` uma vez por pacote faltante, depois de um curto tempo de espera.
   - [x] FEC XOR simples por grupo (1 pacote de paridade a cada N, N configurável).
   - [x] Sem como recuperar → `PEDIR_KEYFRAME`, no máximo 1 a cada 500 ms.
@@ -337,4 +337,5 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-11-25 | P2.1 | Spec do protocolo UDP escrita e revisada de forma independente (vetores conferidos byte a byte) | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.4 (JS) | `MedidorRelatorio` + `ControleTaxa` (`taxa.js`); gargalo simulado 30→8 Mbps normaliza o atraso em ~2,0 s (critério <3 s). −20% por segundo sozinho levava ~6 s: no corte o alvo vai a `min(80% do alvo, 85% do kbps recebido)`, 1 s entre cortes | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.3 (JS) | Suspeita/NACK/FEC automático no `Remontador`, `BufferReenvio` de referência, simulação: 2% de perda → 98,8–99,6% dos quadros sem keyframe (N=10 e 5, 4 sementes); sem FEC 87–94%. Falta o reenvio em C++ | [[D-13-formato-do-pacote-udp\|D-13]] |
+| 2026-12-01 | P2.3 (C++) | `BufferReenvio` portado para `native/media/reenvio.{h,cc}` (tempo injetado em µs, mesmos tetos e contadores do JS). `--gerar-vetores` roda 6 cenários (básico, expira, teto de NACK, teto de banda, janela que desliza, FEC e quadro guardado de novo) e o `cruzado.test.js` refaz cada passo no `reenvio.js`: saída e contadores iguais. MSVC 14.44 sem warnings. P2.3 fechado; ligar ao socket fica no P2.6 | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.2 | Pacote e remontagem em JS (`src/main/videonativo/`), empacotador e HMAC próprios em C++; 57 testes, teste cruzado C++→JS byte a byte | [[D-13-formato-do-pacote-udp\|D-13]] |

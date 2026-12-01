@@ -38,6 +38,7 @@
         "native/media/metricas.cc",
         "native/media/pacote.cc",
         "native/media/pacote_vetores.cc",
+        "native/media/reenvio.cc",
         "native/media/sha256.cc"
       ],
       "cflags_cc": [ "-std=c++20", "-pthread" ],

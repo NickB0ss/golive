@@ -7,6 +7,7 @@
 //   {"cenario":{...}}               sessao, chave e fecN do cenario fixo, e depois
 //   {"quadro":...,"datagramas":[]}  um por quadro do cenario, os datagramas em ordem de envio
 //   {"limite":{...}}                6.2: o maior quadro aceito e o primeiro recusado
+//   {"reenvio":{...}}               P2.3: cenarios do BufferReenvio, passo a passo (um por linha)
 // Sai com 0, ou 1 se o autoteste de cripto falhar.
 
 #include "pacote_vetores.h"
@@ -18,6 +19,7 @@
 
 #include "pacote.h"
 #include "protocolo.h"
+#include "reenvio.h"
 #include "sha256.h"
 
 using namespace protocolo;
@@ -261,6 +263,135 @@ void Limite() {
 
 std::string Par(const char* nome, long long v) { return std::string("\"") + nome + "\":" + std::to_string(v); }
 
+// --- buffer de reenvio (P2.3) ---
+// Cada cenario usa um BufferReenvio novo e imprime uma linha {"reenvio":{"nome":...,"passos":[...]}}.
+// O JS refaz os passos no reenvio.js e confere saida e contadores passo a passo. Tempos em ms.
+
+constexpr double kFarto = 1e9;                   // bitrate que nao limita
+constexpr double kDezPorSegundo = 8.0 * 1196 * 10 * 4;  // 25 % disso = 10 datagramas cheios por segundo
+
+class Roteiro {
+ public:
+  explicit Roteiro(const char* nome) : nome_(nome) {}
+
+  void Guardar(int tMs, std::uint32_t quadro, std::size_t tamanho, bool keyframe, int fecN) {
+    const Bytes dados = ConteudoQuadro(quadro, tamanho);
+    std::vector<PacoteAberto> ps;
+    FragmentarQuadro(dados.data(), dados.size(), quadro, keyframe, fecN, &ps);
+    for (const auto& p : ps) buf_.Guardar(p, Us(tMs));
+    Passo("{\"t\":" + std::to_string(tMs) + ",\"guardar\":{\"quadro\":" + std::to_string(quadro) +
+          ",\"tamanho\":" + std::to_string(tamanho) + ",\"keyframe\":" + (keyframe ? "true" : "false") +
+          ",\"fecN\":" + std::to_string(fecN) + "}}");
+  }
+
+  void Atender(int tMs, const std::vector<EntradaNack>& entradas, double bitrate) {
+    std::vector<PacoteAberto> saida;
+    buf_.Atender(entradas, bitrate, Us(tMs), &saida);
+    std::string ents, out;
+    for (const auto& e : entradas) {
+      ents += (ents.empty() ? "[" : ",[") + std::to_string(e.quadro) + "," + std::to_string(e.primeiro) + "," +
+              std::to_string(e.quantidade) + "]";
+    }
+    for (const auto& p : saida) {
+      const auto resumo = CalcularSha256(p.payload.data(), p.payload.size());
+      out += (out.empty() ? "[" : ",[") + std::to_string(p.quadro) + "," + std::to_string(p.indice) + "," +
+             std::to_string(p.total) + "," + std::to_string(p.flags) + ",\"" + Hex(resumo.data(), resumo.size()) +
+             "\"]";
+    }
+    const ContadoresReenvio& c = buf_.contadores();
+    Passo("{\"t\":" + std::to_string(tMs) + ",\"atender\":[" + ents + "],\"bitrate\":" +
+          std::to_string(static_cast<long long>(bitrate)) + ",\"saida\":[" + out + "],\"contadores\":{" +
+          Par("nacks", c.nacks) + "," + Par("nack_excesso", c.nack_excesso) + "," +
+          Par("reenviados", c.reenviados) + "," + Par("bytes_reenviados", c.bytes_reenviados) + "," +
+          Par("ausentes", c.ausentes) + "," + Par("repetidos", c.repetidos) + "," +
+          Par("pulados_banda", c.pulados_banda) + "}}");
+  }
+
+  void Imprimir() const { Linha("{\"reenvio\":{\"nome\":\"" + nome_ + "\",\"passos\":[" + passos_ + "]}}"); }
+
+ private:
+  static std::int64_t Us(int ms) { return static_cast<std::int64_t>(ms) * 1000; }
+  void Passo(const std::string& s) { passos_ += (passos_.empty() ? "" : ",") + s; }
+
+  std::string nome_;
+  std::string passos_;
+  BufferReenvio buf_;
+};
+
+void CenariosReenvio() {
+  const std::uint16_t INTEIRO = NACK_QUADRO_INTEIRO;
+  {
+    // Faixa pedida, depois o quadro inteiro (sem repetir o que ja saiu); FEC fica de fora.
+    Roteiro r("basico");
+    r.Guardar(0, 5, 1152 * 6, true, 4);
+    r.Atender(0, {{5, 1, 2}}, kFarto);
+    r.Atender(0, {{5, 0, INTEIRO}}, kFarto);
+    r.Imprimir();
+  }
+  {
+    // Uma vez so por fragmento; o que saiu do buffer (300 ms), indice alem de n e quadro desconhecido
+    // contam como ausentes.
+    Roteiro r("expira");
+    r.Guardar(0, 10, 1152 * 2, false, 4);
+    r.Atender(0, {{10, 0, 1}}, kFarto);
+    r.Atender(0, {{10, 0, 1}}, kFarto);
+    r.Guardar(300, 11, 100, false, 4);
+    r.Atender(300, {{10, 1, 1}}, kFarto);
+    r.Atender(300, {{11, 0, 1}}, kFarto);
+    r.Atender(300, {{11, 3, 2}}, kFarto);
+    r.Atender(300, {{99, 0, INTEIRO}}, kFarto);
+    r.Atender(300, {{99, 0, 5}, {11, 0, 1}}, kFarto);
+    r.Imprimir();
+  }
+  {
+    // No maximo 250 NACKs em 1 s; passado 1 s volta a atender.
+    Roteiro r("teto-nack");
+    r.Guardar(0, 1, 1152 * 300, false, 4);
+    for (int i = 0; i < reenvio::NACK_MAX_POR_S; ++i) {
+      r.Atender(0, {{1, static_cast<std::uint16_t>(i), 1}}, kFarto);
+    }
+    r.Atender(0, {{1, 299, 1}}, kFarto);
+    r.Guardar(1000, 2, 100, false, 4);
+    r.Atender(1000, {{2, 0, 1}}, kFarto);
+    r.Imprimir();
+  }
+  {
+    // 25 % do bitrate: 10 datagramas cheios por segundo.
+    Roteiro r("teto-banda");
+    r.Guardar(0, 1, 1152 * 40, false, 4);
+    r.Atender(0, {{1, 0, 40}}, kDezPorSegundo);
+    r.Guardar(1000, 2, 1152 * 2, false, 4);
+    r.Atender(1000, {{2, 0, 2}}, kDezPorSegundo);
+    r.Imprimir();
+  }
+  {
+    // A janela de 1 s da banda anda: o que saiu em t = 0 libera espaco exatamente em t = 1000.
+    Roteiro r("janela-desliza");
+    r.Guardar(0, 1, 1152 * 20, false, 4);
+    r.Atender(0, {{1, 0, 5}}, kDezPorSegundo);
+    r.Atender(200, {{1, 5, 5}}, kDezPorSegundo);
+    r.Guardar(250, 2, 1152 * 20, false, 4);
+    r.Atender(299, {{1, 10, 1}}, kDezPorSegundo);
+    r.Guardar(800, 3, 1152 * 20, false, 4);
+    r.Atender(999, {{3, 0, 1}}, kDezPorSegundo);
+    r.Atender(1000, {{3, 1, 5}}, kDezPorSegundo);
+    r.Atender(1000, {{3, 6, 1}}, kDezPorSegundo);
+    r.Imprimir();
+  }
+  {
+    // FEC padrao (o FEC nao entra no buffer), quadro guardado de novo (zera o "ja reenviado", mantem
+    // o instante do primeiro envio) e faixa que passa do fim do quadro.
+    Roteiro r("fec-e-reguardar");
+    r.Guardar(0, 7, 1152 * 12 + 7, true, FEC_N_PADRAO);
+    r.Atender(5, {{7, 0, INTEIRO}}, kFarto);
+    r.Guardar(10, 7, 1152 * 12 + 7, true, FEC_N_PADRAO);
+    r.Atender(20, {{7, 3, 2}, {7, 11, 3}}, kFarto);
+    r.Atender(299, {{7, 0, 1}}, kFarto);
+    r.Atender(300, {{7, 1, 1}}, kFarto);
+    r.Imprimir();
+  }
+}
+
 }  // namespace
 
 int GerarVetores() {
@@ -306,6 +437,7 @@ int GerarVetores() {
   Vetores(chave);
   Cenario();
   Limite();
+  CenariosReenvio();
   std::fflush(stdout);
   return ok ? 0 : 1;
 }

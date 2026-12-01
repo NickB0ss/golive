@@ -100,6 +100,8 @@ boas-vindas; marcar `golive:tour:v1` como visto antes de navegar (como o agente 
    com teste no modo `--gerar-vetores` ou similar) e fechar o P2.3. O P2.4 em JS já está pronto
    (`taxa.js`). Depois disso, o que sobra do pipeline precisa de Windows (captura, encode, P2.5
    com WebCodecs no Electron, P2.6 ligando tudo).
+   **Feito em 01/12/2026:** `native/media/reenvio.{h,cc}`, com 6 cenários no `--gerar-vetores`
+   conferidos passo a passo pelo `cruzado.test.js`. P2.3 fechado.
 3. Decisões do dono: propostas R1–R3 de design; gabarito do quiz só no servidor; TLS na
    sinalização (afeta a chave do vídeo nativo).
 
