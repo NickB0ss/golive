@@ -29,6 +29,11 @@ folga). Gargalo simulado de 30 para 8 Mbps: o atraso volta ao normal em ~2 s (cr
 Próximo sem Windows: portar o buffer de reenvio para C++. O resto do pipeline (P1.2 em diante,
 P2.5, P2.6) precisa de Windows.
 
+**01/12 — P2.3 em C++:** o buffer de reenvio foi portado para o `golive-media`
+(`native/media/reenvio.*`) e um teste cruzado confere, passo a passo, que ele devolve os mesmos
+pacotes e contadores que o `reenvio.js`. Compilado com MSVC no Windows. Com isso o P2.3 está
+fechado; ligar ao socket é parte do P2.6.
+
 ## Em andamento — prioridade de GPU durante a transmissão (25/11/2026)
 
 Ainda não lançado. Com um jogo deixando a GPU em ~99%, os processos do

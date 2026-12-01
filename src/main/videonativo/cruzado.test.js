@@ -13,6 +13,7 @@ const { spawnSync } = require('node:child_process');
 const C = require('./constantes');
 const P = require('./pacote');
 const { Remontador } = require('./remontar');
+const { BufferReenvio } = require('./reenvio');
 const { CHAVE, V1, V2, V3, V4 } = require('../../../tools/videonativo/vetores-spec');
 
 const raiz = path.join(__dirname, '..', '..', '..');
@@ -35,6 +36,7 @@ function vetoresDoExe() {
     cenario: linhas.find((l) => l.cenario).cenario,
     quadros: linhas.filter((l) => l.datagramas),
     limite: linhas.find((l) => l.limite).limite,
+    reenvio: linhas.filter((l) => l.reenvio).map((l) => l.reenvio),
   };
   return saida;
 }
@@ -173,6 +175,50 @@ test('cruzado: limite da 6.2 no C++ (1024 fragmentos sim, um byte a mais nao)', 
   if (!exe) return t.skip(SEM_BINARIO);
   assert.deepEqual(vetoresDoExe().limite, { maior: 1152 * 1024, aceita: true, fragmentos: 1024,
     recusa_maior_mais_1: true });
+});
+
+// P2.3: o C++ roda cenarios fixos no BufferReenvio dele e imprime cada passo com o resultado; aqui o
+// BufferReenvio de referencia (reenvio.js) refaz os mesmos passos e tem de devolver os mesmos pacotes
+// (quadro, indice, total, flags e conteudo) e os mesmos contadores, passo a passo.
+const NOMES_CENARIOS_REENVIO = ['basico', 'expira', 'teto-nack', 'teto-banda', 'janela-desliza', 'fec-e-reguardar'];
+
+test('cruzado: buffer de reenvio do C++ igual ao reenvio.js, passo a passo', (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  const { reenvio } = vetoresDoExe();
+  assert.deepEqual(reenvio.map((c) => c.nome), NOMES_CENARIOS_REENVIO);
+  for (const cen of reenvio) {
+    let agora = 0;
+    const buf = new BufferReenvio({ agora: () => agora });
+    for (const [k, passo] of cen.passos.entries()) {
+      const onde = `${cen.nome}, passo ${k}`;
+      agora = passo.t;
+      if (passo.guardar) {
+        const g = passo.guardar;
+        P.fragmentarQuadro(conteudoQuadro(g.quadro, g.tamanho), { quadro: g.quadro, keyframe: g.keyframe, fecN: g.fecN })
+          .forEach((p) => buf.guardar(p));
+        continue;
+      }
+      const entradas = passo.atender.map(([quadro, primeiro, quantidade]) => ({ quadro, primeiro, quantidade }));
+      const meus = buf.atender(entradas, passo.bitrate).map((p) => [p.quadro, p.indice, p.total, p.flags,
+        crypto.createHash('sha256').update(p.payload).digest('hex')]);
+      assert.deepEqual(passo.saida, meus, onde);
+      assert.deepEqual(passo.contadores, buf.contadores, onde);
+    }
+  }
+});
+
+test('cruzado: os cenarios de reenvio exercitam todos os tetos e contadores', (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  const final = (nome) => vetoresDoExe().reenvio.find((c) => c.nome === nome).passos.findLast((p) => p.contadores)
+    .contadores;
+  for (const [nome, campo] of [['basico', 'repetidos'], ['expira', 'ausentes'], ['teto-nack', 'nack_excesso'],
+    ['teto-banda', 'pulados_banda'], ['janela-desliza', 'pulados_banda'], ['fec-e-reguardar', 'reenviados']]) {
+    assert.ok(final(nome)[campo] > 0, `${nome}: ${campo}`);
+  }
+  // Toda saida tem RETRANSMISSAO e e VIDEO (o FEC nunca e reenviado).
+  for (const c of vetoresDoExe().reenvio) {
+    for (const p of c.passos) for (const s of p.saida || []) assert.equal(s[3] & C.FLAG.RETRANSMISSAO, C.FLAG.RETRANSMISSAO);
+  }
 });
 
 test('golive-media --gerar-vetores com outro argumento sai com 2', (t) => {
