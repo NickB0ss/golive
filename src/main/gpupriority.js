@@ -43,6 +43,18 @@ const CPU_ACIMA = 0x8000; // ABOVE_NORMAL_PRIORITY_CLASS
 
 const INTERVALO_REVISAO_MS = 3000;
 
+// O renderer do Chromium roda com win32k travado (sem contexto no kernel
+// grafico) e o D3DKMT recusa com STATUS_INVALID_PARAMETER. E esperado e nao
+// custa nada: o renderer nao envia trabalho a GPU, quem envia (canvas,
+// composicao, encoder) e o processo de GPU. A classe de CPU passa normalmente.
+// Visto no Windows 11 em 01/12/2026 (P0.1 do plano do pipeline nativo).
+const STATUS_INVALID_PARAMETER = 0xc000000d;
+
+/** O D3DKMT recusou o renderer por falta de contexto grafico (esperado). */
+function semContextoGrafico(proc, r) {
+  return proc.type === 'Tab' && !!r && r.status !== 0 && (Number(r.status) >>> 0) === STATUS_INVALID_PARAMETER;
+}
+
 /** Le o modo do ambiente: 'high' (padrao), 'realtime' ou 'off'. */
 function lerModo(valor) {
   const v = String(valor || '').trim().toLowerCase();
@@ -68,7 +80,9 @@ function descreverResultado(proc, r) {
   if (!r) return `${rotulo} erro`;
   if (r.status === -1) return `${rotulo} indisponivel`;
   if (r.status === -2) return `${rotulo} sem-acesso(win32=${r.win32Error})`;
-  const gpu = r.status === 0 ? `ok(lida=${r.readBack})` : `falhou(${hex(r.status)})`;
+  let gpu = `falhou(${hex(r.status)})`;
+  if (r.status === 0) gpu = `ok(lida=${r.readBack})`;
+  else if (semContextoGrafico(proc, r)) gpu = 'sem-contexto(sandbox)';
   return `${rotulo} gpu=${gpu}${r.cpuApplied ? ' cpu=ok' : ''}`;
 }
 
@@ -94,7 +108,8 @@ function criarPrioridadeGpu(deps) {
 
   const disponivel = !!addon && typeof addon.setProcessGpuPriority === 'function';
   const classeGpu = modo === 'realtime' ? GPU_REALTIME : GPU_HIGH;
-  /** pid -> { cpu: boolean } dos processos que este controle alterou. */
+  /** pid -> { cpu: boolean, gpu: boolean } dos processos que este controle
+   * tentou alterar (gpu=false: renderer sem contexto grafico). */
   const alterados = new Map();
   let ativo = false;
   let timer = null;
@@ -133,9 +148,10 @@ function criarPrioridadeGpu(deps) {
       if (alterados.has(proc.pid)) continue;
       const cpu = querCpu(proc, principal);
       const r = chamar(proc.pid, classeGpu, cpu ? CPU_ACIMA : 0);
+      const semContexto = semContextoGrafico(proc, r);
       // Registra mesmo na falha: tentar de novo a cada 3 s so encheria o log.
-      alterados.set(proc.pid, { cpu });
-      if (!r || r.status !== 0) falhas += 1;
+      alterados.set(proc.pid, { cpu, gpu: !semContexto });
+      if ((!r || r.status !== 0) && !semContexto) falhas += 1;
       linhas.push(descreverResultado(proc, r));
     }
     if (linhas.length) {
@@ -147,10 +163,12 @@ function criarPrioridadeGpu(deps) {
     if (!alterados.size) return;
     const vivos = new Set(listar().map((p) => p.pid));
     let restaurados = 0;
-    for (const [pid, { cpu }] of alterados) {
+    for (const [pid, { cpu, gpu }] of alterados) {
       if (!vivos.has(pid)) continue;
+      // Renderer sem contexto grafico e sem CPU alterada: nada a desfazer.
+      if (!gpu && !cpu) continue;
       const r = chamar(pid, GPU_NORMAL, cpu ? CPU_NORMAL : 0);
-      if (r && r.status === 0) restaurados += 1;
+      if (r && (r.status === 0 || (!gpu && r.cpuApplied))) restaurados += 1;
     }
     alterados.clear();
     logger.log(`[gpu] prioridade normal restaurada em ${restaurados} processo(s)`);

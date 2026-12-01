@@ -9,7 +9,8 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. O passo atual é o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
+2. **01/12/2026:** P0.1 concluído no Windows (ver Registro). O passo atual é o **P0.2**
+   (A/B com jogo real). Texto anterior: o passo atual era o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
    na nuvem (27/11); P2.3 e P2.4 ficaram prontos em JS (27/11). Falta portar o buffer de
    reenvio para C++ (P2.3). Sem Windows, o próximo é esse porte; depois o P2.6 precisa de Windows. Ver `docs/2026-11-27-continuar-daqui.md`.
    O passo de medição continua sendo o **P0.1**. Os passos de código só começam depois de
@@ -55,15 +56,18 @@ Código: `native/src/gpu_priority.cc`, `src/main/gpupriority.js`, ligação em
 - **O que faz:** gera o `golive_audio.node` com a função nova e confirma que
   a prioridade é aplicada de verdade.
 - **Passos:**
-  - [ ] `npm run build:native` no Windows (MSVC). Só a sintaxe foi conferida com MinGW.
-  - [ ] `npm start`, entrar numa sala e compartilhar a tela.
-  - [ ] Achar no log a linha `[gpu] prioridade high: …` e conferir `ok(lida=4)` no `GPU` e no `Browser`.
-  - [ ] Parar de compartilhar e conferir `[gpu] prioridade normal restaurada em N processo(s)`.
+  - [x] `npm run build:native` no Windows (MSVC). Compilou em 01/12/2026 (MSVC 14.44), ver Registro.
+  - [x] `npm start`, entrar numa sala e compartilhar a tela.
+  - [x] Achar no log a linha `[gpu] prioridade high: …` e conferir `ok(lida=4)` no `GPU` e no `Browser`.
+  - [x] Parar de compartilhar e conferir `[gpu] prioridade normal restaurada em N processo(s)`.
   - [ ] Opcional: conferir no Process Explorer a prioridade "Acima do normal" nos processos do app.
 - **Se falhar:** `falhou(0xc0000061)` é falta de privilégio; testar como
   administrador e registrar em [[P-08-prioridade-high-pode-exigir-privilegio|P-08]]. `sem-acesso(win32=5)` em algum
   processo é o sandbox do Chromium recusando `OpenProcess`; anotar qual tipo.
-- **Pronto quando:** a linha aparece com `ok` no `GPU`, no `Browser` e no renderer principal.
+- **Pronto quando:** a linha aparece com `ok` no `GPU` e no `Browser`, e `cpu=ok` no renderer principal.
+  (Corrigido em 01/12/2026: o renderer roda com win32k travado e o D3DKMT o recusa com
+  `0xc000000d`; isso é esperado, porque quem manda trabalho à GPU é o processo de GPU. O log
+  mostra `gpu=sem-contexto(sandbox)` nele.)
 
 ### P0.2 — Medição A/B com jogo real
 - **O que faz:** mede se a prioridade melhora o FPS entregue e quanto custa no jogo.
@@ -338,3 +342,5 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-11-27 | P2.4 (JS) | `MedidorRelatorio` + `ControleTaxa` (`taxa.js`); gargalo simulado 30→8 Mbps normaliza o atraso em ~2,0 s (critério <3 s). −20% por segundo sozinho levava ~6 s: no corte o alvo vai a `min(80% do alvo, 85% do kbps recebido)`, 1 s entre cortes | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.3 (JS) | Suspeita/NACK/FEC automático no `Remontador`, `BufferReenvio` de referência, simulação: 2% de perda → 98,8–99,6% dos quadros sem keyframe (N=10 e 5, 4 sementes); sem FEC 87–94%. Falta o reenvio em C++ | [[D-13-formato-do-pacote-udp\|D-13]] |
 | 2026-11-27 | P2.2 | Pacote e remontagem em JS (`src/main/videonativo/`), empacotador e HMAC próprios em C++; 57 testes, teste cruzado C++→JS byte a byte | [[D-13-formato-do-pacote-udp\|D-13]] |
+| 2026-12-01 | P0.1 (build) / P1.1 (MSVC) | Windows 11, Node 26.13.1, Build Tools 2022 (MSVC 14.44, SDK 10.0.26100): `npm run build:native` gera `golive_audio.node` e `golive-media.exe` sem warnings; o exe só importa `KERNEL32.dll`; `--segundos 2` → 2 linhas JSON, saída 0. `npm test`: 2756 testes, 0 falhas, 0 pulados (teste cruzado C++×JS passa com o binário do MSVC). Falta o resto do P0.1 (log `[gpu] prioridade` com o app aberto) | [[D-11-como-compilar-o-golive-media\|D-11]] |
+| 2026-12-01 | P0.1 | `npm start` como usuário comum, compartilhando a tela: `gpu=ok(lida=4) cpu=ok` em Browser, GPU e nos Utility (rede, áudio, captura de vídeo); ao parar, `normal restaurada`. Os renderers (`Tab`) dão `0xc000000d` no D3DKMT (win32k travado pelo sandbox), com `cpu=ok` no principal: passou a ser registrado como `sem-contexto(sandbox)` em nível info (3 testes novos). HIGH não exigiu administrador | [[P-08-prioridade-high-pode-exigir-privilegio\|P-08]] |
