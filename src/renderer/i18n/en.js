@@ -380,6 +380,8 @@
     'ui.config.testarSonsAjuda': 'Plays every alert, including chat with the window in focus.',
     'ui.config.ultimasTentativas': 'Latest attempts',
     'ui.diag.numerosAjuda': 'Numbers for each source, sending and receiving. Updates itself while open.',
+    'ui.diag.prioridadeGpu': 'GPU priority while streaming',
+    'ui.diag.prioridadeGpuAjuda': 'Gives your stream priority when a game is using the graphics card. Helps the picture a little, and the game may lose about 10 FPS.',
     'ui.diag.enviarAjuda': 'Send it to whoever is investigating a problem.',
     'ui.diag.abrirLogs': 'Open logs folder',
     'ui.tema.este': 'this one',

@@ -180,6 +180,9 @@
     avatar: null,
     soundsEnabled: true,
     liveNotifyEnabled: true,
+    // Prioridade de GPU durante a transmissao (D-01). Desligada por padrao
+    // depois do P0.2: ganho pequeno na captura, ~10 fps a menos no jogo.
+    gpuPriority: false,
     quality: qualityFromPreset(DEFAULT_QUALITY_PRESET),
     camera: {
       width: 1280,
@@ -390,6 +393,7 @@
       clientId: typeof parsed.clientId === 'string' && parsed.clientId ? parsed.clientId : randomId(),
       soundsEnabled: typeof parsed.soundsEnabled === 'boolean' ? parsed.soundsEnabled : DEFAULTS.soundsEnabled,
       liveNotifyEnabled: typeof parsed.liveNotifyEnabled === 'boolean' ? parsed.liveNotifyEnabled : DEFAULTS.liveNotifyEnabled,
+      gpuPriority: typeof parsed.gpuPriority === 'boolean' ? parsed.gpuPriority : DEFAULTS.gpuPriority,
       quality: loadQuality(parsed.quality),
       camera: mergeSection(DEFAULTS.camera, parsed.camera),
       network: { ...mergeSection(DEFAULTS.network, parsed.network), tree: true },

@@ -12,7 +12,7 @@ links usam o nome do arquivo, então funcionam em qualquer pasta do vault.
 
 | Id | Decisão | Fase | Status |
 |---|---|---|---|
-| [[D-01-prioridade-gpu-high\|D-01]] | Prioridade de GPU HIGH (não REALTIME) enquanto há vídeo | 0 | aceita, aguarda validação no P0.2 |
+| [[D-01-prioridade-gpu-high\|D-01]] | Prioridade de GPU HIGH (não REALTIME) enquanto há vídeo | 0 | revista: desligada por padrão, opção nas Configurações (P0.3) |
 | [[D-02-prioridade-segue-keep-awake\|D-02]] | Prioridade liga e desliga pela mesma regra do keep-awake | 0 | aceita |
 | [[D-03-processo-auxiliar-golive-media\|D-03]] | Pipeline nativo num processo auxiliar (golive-media.exe) | 1 | aceita no P1.1 (esqueleto compila e roda; falta MSVC) |
 | [[D-04-so-apis-do-windows\|D-04]] | Só APIs do Windows, sem bibliotecas de terceiros | 1-2 | aceita |
@@ -29,7 +29,7 @@ links usam o nome do arquivo, então funcionam em qualquer pasta do vault.
 
 | Id | Problema | Gravidade | Status |
 |---|---|---|---|
-| [[P-01-gpu-saturada-pelo-jogo\|P-01]] | O jogo satura a GPU e a transmissão fica na fila | alta | mitigado (Fase 0), aguarda medição |
+| [[P-01-gpu-saturada-pelo-jogo\|P-01]] | O jogo satura a GPU e a transmissão fica na fila | alta | mitigado em parte (Fase 0 ajuda pouco, P0.2 de 01/12/2026) |
 | [[P-02-captura-do-chromium-passa-pela-cpu\|P-02]] | A captura do Chromium passa pela CPU e pelo canvas | alta | aberto |
 | [[P-03-arvore-recodifica-no-relay\|P-03]] | A árvore recodifica o vídeo em quem retransmite | média | aberto |
 | [[P-04-processo-de-gpu-cai-e-encode-vai-para-software\|P-04]] | Processo de GPU cai e o encode vai para software | alta | parcialmente mitigado (0.27/0.28.1) |

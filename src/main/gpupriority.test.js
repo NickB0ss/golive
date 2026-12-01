@@ -35,9 +35,10 @@ function montar({ procs, modo, addon, pidPrincipal = 300 } = {}) {
   return { ctl, chamadas, logs, erros, lista, rodarTick: () => tick?.(), temTick: () => tick !== null };
 }
 
-test('lerModo: padrao high, aceita realtime e off', () => {
-  assert.equal(lerModo(undefined), 'high');
-  assert.equal(lerModo(''), 'high');
+test('lerModo: sem variavel e null (vale a opcao), aceita realtime e off', () => {
+  assert.equal(lerModo(undefined), null);
+  assert.equal(lerModo(''), null);
+  assert.equal(lerModo('  '), null);
   assert.equal(lerModo('REALTIME'), 'realtime');
   assert.equal(lerModo('off'), 'off');
   assert.equal(lerModo('0'), 'off');
@@ -114,6 +115,41 @@ test('modo off nunca chama o addon', () => {
   ctl.definirAtivo(true);
   ctl.definirAtivo(false);
   assert.equal(chamadas.length, 0);
+});
+
+test('definirModo: ligar a opcao no meio da transmissao aplica na hora', () => {
+  const { ctl, chamadas, logs } = montar({ modo: 'off' });
+  ctl.definirAtivo(true);
+  assert.equal(chamadas.length, 0);
+  ctl.definirModo('high');
+  assert.equal(ctl.ativo, true);
+  assert.ok(chamadas.length > 0 && chamadas.every((c) => c.gpu === GPU_HIGH));
+  assert.ok(logs.some((l) => l.includes('[gpu] prioridade: modo high')));
+});
+
+test('definirModo: desligar no meio restaura o normal e para a revisao', () => {
+  const { ctl, chamadas, temTick } = montar({ modo: 'high' });
+  ctl.definirAtivo(true);
+  const aplicadas = chamadas.length;
+  ctl.definirModo('off');
+  assert.equal(ctl.ativo, false);
+  assert.equal(temTick(), false);
+  assert.ok(chamadas.slice(aplicadas).every((c) => c.gpu === GPU_NORMAL));
+  // Transmissao que comeca depois nao mexe em nada.
+  const total = chamadas.length;
+  ctl.definirAtivo(false);
+  ctl.definirAtivo(true);
+  assert.equal(chamadas.length, total);
+});
+
+test('definirModo: ligar sem video correndo so guarda o modo', () => {
+  const { ctl, chamadas } = montar({ modo: 'off' });
+  ctl.definirModo('high');
+  assert.equal(ctl.modo, 'high');
+  assert.equal(ctl.ativo, false);
+  assert.equal(chamadas.length, 0);
+  ctl.definirAtivo(true);
+  assert.ok(chamadas.length > 0);
 });
 
 test('sem addon, avisa uma vez e segue sem erro', () => {

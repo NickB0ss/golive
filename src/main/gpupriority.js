@@ -31,6 +31,11 @@
  * privilegio de administrador. `GOLIVE_PRIORIDADE_GPU=realtime` existe para
  * medir, `=off` para desligar. O custo esperado e alguns FPS a menos no
  * proprio jogo -- o mesmo aviso que o OBS da.
+ *
+ * DESLIGADA POR PADRAO (P0.3, 01/12/2026): no A/B com Dead by Daylight a
+ * captura subiu so de ~33 para ~35 fps e o jogo perdeu ~10 fps. A pessoa liga
+ * em Configuracoes > Diagnostico; a variavel de ambiente, quando existe,
+ * manda sobre a opcao (para medir sem mexer na configuracao).
  */
 
 // D3DKMT_SCHEDULINGPRIORITYCLASS
@@ -55,9 +60,11 @@ function semContextoGrafico(proc, r) {
   return proc.type === 'Tab' && !!r && r.status !== 0 && (Number(r.status) >>> 0) === STATUS_INVALID_PARAMETER;
 }
 
-/** Le o modo do ambiente: 'high' (padrao), 'realtime' ou 'off'. */
+/** Le o modo do ambiente: 'high', 'realtime' ou 'off'; null sem variavel
+ * (quem decide e a opcao da pessoa). */
 function lerModo(valor) {
   const v = String(valor || '').trim().toLowerCase();
+  if (!v) return null;
   if (v === 'off' || v === '0' || v === 'false' || v === 'desligado') return 'off';
   if (v === 'realtime' || v === 'tempo-real') return 'realtime';
   return 'high';
@@ -92,7 +99,7 @@ function descreverResultado(proc, r) {
  * @param {() => Array<{pid:number,type:string,serviceName?:string}>} deps.listarProcessos
  * @param {() => (number|null)} [deps.pidPrincipal] renderer da janela principal
  * @param {{ log: Function, error: Function }} deps.logger
- * @param {'high'|'realtime'|'off'} [deps.modo]
+ * @param {'high'|'realtime'|'off'} [deps.modo] padrao 'high'; muda depois com definirModo
  */
 function criarPrioridadeGpu(deps) {
   const {
@@ -100,14 +107,17 @@ function criarPrioridadeGpu(deps) {
     listarProcessos,
     pidPrincipal = () => null,
     logger,
-    modo = 'high',
     intervaloMs = INTERVALO_REVISAO_MS,
     agendar = (fn, ms) => setInterval(fn, ms),
     desagendar = (id) => clearInterval(id),
   } = deps;
 
   const disponivel = !!addon && typeof addon.setProcessGpuPriority === 'function';
-  const classeGpu = modo === 'realtime' ? GPU_REALTIME : GPU_HIGH;
+  let modo = deps.modo || 'high';
+  const classeGpu = () => (modo === 'realtime' ? GPU_REALTIME : GPU_HIGH);
+  // O que o keep-awake pediu por ultimo, mesmo com o modo em 'off': ligar a
+  // opcao no meio de uma transmissao aplica na hora.
+  let querido = false;
   /** pid -> { cpu: boolean, gpu: boolean } dos processos que este controle
    * tentou alterar (gpu=false: renderer sem contexto grafico). */
   const alterados = new Map();
@@ -147,7 +157,7 @@ function criarPrioridadeGpu(deps) {
     for (const proc of procs) {
       if (alterados.has(proc.pid)) continue;
       const cpu = querCpu(proc, principal);
-      const r = chamar(proc.pid, classeGpu, cpu ? CPU_ACIMA : 0);
+      const r = chamar(proc.pid, classeGpu(), cpu ? CPU_ACIMA : 0);
       const semContexto = semContextoGrafico(proc, r);
       // Registra mesmo na falha: tentar de novo a cada 3 s so encheria o log.
       alterados.set(proc.pid, { cpu, gpu: !semContexto });
@@ -176,6 +186,7 @@ function criarPrioridadeGpu(deps) {
 
   function definirAtivo(querAtivo) {
     const quer = !!querAtivo;
+    querido = quer;
     if (modo === 'off') return;
     if (!disponivel) {
       if (quer && !avisouIndisponivel) {
@@ -197,8 +208,21 @@ function criarPrioridadeGpu(deps) {
     }
   }
 
+  /** Troca o modo em tempo de execucao (opcao da pessoa). Se havia
+   * prioridade aplicada, volta tudo ao normal antes e reaplica no modo novo. */
+  function definirModo(novo) {
+    const alvo = novo === 'realtime' || novo === 'off' ? novo : 'high';
+    if (alvo === modo) return;
+    const quer = querido;
+    if (ativo) definirAtivo(false);
+    modo = alvo;
+    logger.log(`[gpu] prioridade: modo ${modo}`);
+    definirAtivo(quer);
+  }
+
   return {
     definirAtivo,
+    definirModo,
     revisar,
     encerrar: () => definirAtivo(false),
     get ativo() { return ativo; },
