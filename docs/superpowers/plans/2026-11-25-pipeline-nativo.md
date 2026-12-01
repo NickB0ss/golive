@@ -12,8 +12,8 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 2. **01/12/2026 (noite):** P0.2 feito em parte (1 rodada off e 1 high com Dead by Daylight;
    ver Registro e [[P-01-gpu-saturada-pelo-jogo|P-01]]). HIGH ajuda pouco e custa ~10 fps no jogo; a
    captura fica em 30–35 fps nos dois modos. **P0.3 decidido:** prioridade desligada por padrão,
-   com opção em Configurações → Diagnóstico. Próximo: P0.4 (lançar) e a Fase 1 (P1.2), que
-   precisa de Windows. **01/12/2026:** P0.1 concluído no Windows (ver Registro). Texto anterior: o passo atual era o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
+   com opção em Configurações → Diagnóstico. P2.3 em C++ concluído (#104). **P0.4:** 0.29.0
+   lançada em 01/12/2026. Próximo: a Fase 1 (P1.2), que precisa de Windows. **01/12/2026:** P0.1 concluído no Windows (ver Registro). Texto anterior: o passo atual era o **P0.1** (precisa de Windows). P1.1, P2.1 e P2.2 já foram adiantados
    na nuvem (27/11); P2.3 e P2.4 ficaram prontos em JS (27/11). Falta portar o buffer de
    reenvio para C++ (P2.3). Sem Windows, o próximo é esse porte; depois o P2.6 precisa de Windows. Ver `docs/2026-11-27-continuar-daqui.md`.
    O passo de medição continua sendo o **P0.1**. Os passos de código só começam depois de
@@ -101,8 +101,9 @@ Código: `native/src/gpu_priority.cc`, `src/main/gpupriority.js`, ligação em
 ### P0.4 — Lançar
 - **O que faz:** sai numa versão para os amigos usarem.
 - **Passos:**
-  - [ ] Bump de versão, `npm run release:check`, notas do release citando a opção nova (desligada
-        por padrão) e o custo de FPS no jogo quando ligada.
+  - [x] Bump de versão, `npm run release:check`, notas do release citando a opção nova (desligada
+        por padrão) e o custo de FPS no jogo quando ligada. (0.29.0, 01/12/2026; `ws` 8.23.1
+        junto, para o `npm audit` de produção.)
   - [ ] Opcional: mostrar no painel de estatísticas "Prioridade de GPU: alta / normal / indisponível"
         (i18n nas três línguas). Precisa de um IPC novo `gpu:prioridade-estado`.
 - **Pronto quando:** release publicado.
@@ -359,3 +360,4 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-12-01 | P0.1 | `npm start` como usuário comum, compartilhando a tela: `gpu=ok(lida=4) cpu=ok` em Browser, GPU e nos Utility (rede, áudio, captura de vídeo); ao parar, `normal restaurada`. Os renderers (`Tab`) dão `0xc000000d` no D3DKMT (win32k travado pelo sandbox), com `cpu=ok` no principal: passou a ser registrado como `sem-contexto(sandbox)` em nível info (3 testes novos). HIGH não exigiu administrador | [[P-08-prioridade-high-pode-exigir-privilegio\|P-08]] |
 | 2026-12-01 | P0.2 (parcial) | Dead by Daylight, RTX 3060, 1080p60, 1 espectador na LAN, 1 rodada de ~10 min por modo. off: captura 32,7 fps (mín. 24), saída 30,9, escada oscilando 1080p/720p ~15 vezes. high: captura 35,3 (mín. 30), saída 35,4, escada parada em 1080p; jogo ~10 fps abaixo (relato), espectador viu 20–40 fps. Sem as 3 repetições, sem realtime e sem a rodada com FPS limitado | [[P-01-gpu-saturada-pelo-jogo\|P-01]] |
 | 2026-12-01 | P0.3 | Decisão do dono: prioridade de GPU desligada por padrão, opção nas Configurações (Diagnóstico) nas três línguas; a variável de ambiente continua mandando para medir. 4 testes novos (troca de modo em tempo real e config) | [[D-01-prioridade-gpu-high\|D-01]] |
+| 2026-12-01 | P0.4 | Versão 0.29.0: correções da auditoria de 25/11, prioridade de GPU como opção (desligada), `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr). Roteiro de PCs reais das correções não foi rodado antes do lançamento | [[D-01-prioridade-gpu-high\|D-01]] |
