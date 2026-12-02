@@ -202,8 +202,14 @@ test('conversao: --altura 360 reduz proporcional e par, e o --quadro-nv12 tem o 
 test('conversao: sem --altura a saida tem o tamanho da captura (par)', async (t) => {
   if (!exe) return t.skip(SEM_BINARIO);
   if (!WIN) return t.skip('so no Windows');
-  const { m } = await umaLinha([]);
-  if (m.tamanho === null) return; // tela parada: sem quadro no primeiro segundo
+  // Duas linhas: no 1o segundo o encoder ainda sobe e, desde o P1.5, so se converte quando ele
+  // pede quadro, entao `saida` pode vir nula ali.
+  const filho = spawn(exe, ['--segundos', '2'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  filho.stdout.on('data', (d) => { out += d; });
+  await new Promise((resolve) => { filho.on('close', resolve); });
+  const m = linhas(out).map((l) => JSON.parse(l)).at(-1);
+  if (m.tamanho === null || m.saida === null) return; // tela parada: sem quadro para converter
   const [cl, ca] = m.tamanho.split('x').map(Number);
   assert.equal(m.saida, `${cl & ~1}x${ca & ~1}`);
 });

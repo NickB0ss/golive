@@ -12,6 +12,9 @@ const encodehealth = require('./encodehealth');
 const config = require('./config');
 require('./networktiming');
 const { parseKind, relayKindFor } = require('./mesh');
+// Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: o view-state consulta se o nativo cobre o
+// espectador, mas estes testes nao tratam do video nativo.
+const SALA_NATIVA_NULA = Object.freeze({ cobre: () => false, ofertar: async () => {}, pausar() {} });
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 function fn(name) {
   const start = source.search(new RegExp(`  (?:async )?function ${name}\\(`));
@@ -25,7 +28,7 @@ function setup() {
     inStatsFor: async () => null, receivingFrom: () => [], setPeerDemand: () => false };
   const session = { mesh, sig: { isOpen: () => false } };
   const output = [];
-  const ctx = vm.createContext({ txstats, rxstats, peerquality, encodehealth, config, parseKind, relayKindFor,
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA, txstats, rxstats, peerquality, encodehealth, config, parseKind, relayKindFor,
     currentSession: session, performance: { now: () => at }, Date, console: { log() {} },
     statsPrev: Object.assign(new Map(), txstats.createTracker()),
     rxPrevSample: Object.assign(new Map(), rxstats.createTracker()), rxPrevAtMs: 0,

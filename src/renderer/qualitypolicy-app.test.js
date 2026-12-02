@@ -18,6 +18,7 @@ const capturequality = require('./capturequality');
 const SALA_NATIVA_NULA = Object.freeze({
   ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
   encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
+  cobre: () => false,
 });
 const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 

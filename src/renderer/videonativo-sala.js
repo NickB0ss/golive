@@ -22,6 +22,11 @@
 (function (root) {
   'use strict';
 
+  // Quem assiste desiste do nativo (e quem transmite religa o WebRTC) com o decoder errando seguido
+  // ou ~2 s de quadros a 60 fps sem nenhum chegar a tela.
+  const MAX_ERROS_DECODER = 3;
+  const MAX_QUADROS_SEM_IMAGEM = 120;
+
   /**
    * @param {{api:object, enviarSinal:(m:object) => void, meuId:() => string,
    *   tileIdFor:(peerId:string, kind:string) => string, streamWebrtc:(tileId:string) => any,
@@ -31,6 +36,22 @@
   function criarSalaNativa(d) {
     const logger = { log: d.log || (() => {}) };
     const envio = { ativo: false, sessoes: new Map() }; // sessao -> peerId
+    // Espectadores que ja recebem o video nativo: o app suspende o video WebRTC deles (0.30.1).
+    const cobertos = new Set();
+    const aoCobertura = d.aoCobertura || (() => {});
+    function cobrir(peerId, sim) {
+      const id = String(peerId);
+      if (sim === cobertos.has(id)) return;
+      if (sim) cobertos.add(id);
+      else cobertos.delete(id);
+      aoCobertura(id, sim);
+    }
+    /** Tira a sessao de envio e devolve o WebRTC ao espectador, se nenhuma outra o cobre. */
+    function soltarEnvio(sessao) {
+      const peerId = envio.sessoes.get(sessao);
+      envio.sessoes.delete(sessao);
+      if (peerId !== undefined && sessaoDoPeer(peerId) === null) cobrir(peerId, false);
+    }
     const recepcao = new Map(); // sessao -> {origem, de, tileId, dec, ativo, stream}
     let porta = null;
 
@@ -73,6 +94,7 @@
         }
       }
       envio.sessoes.clear();
+      for (const peerId of [...cobertos]) cobrir(peerId, false);
       await d.api.pararEnvio();
     }
 
@@ -152,6 +174,13 @@
         if (!e) return;
         e.dec.entregar(q);
         if (!e.ativo && e.dec.contadores.entregues > 0) ativar(e);
+        // Nunca ficar sem imagem: decoder que erra em seguida, ou ~2 s de quadros sem nenhum na tela,
+        // encerra a sessao e quem transmite religa o video WebRTC deste espectador.
+        const c = e.dec.contadores;
+        if (c.erros >= MAX_ERROS_DECODER || (!e.ativo && c.recebidos >= MAX_QUADROS_SEM_IMAGEM)) {
+          logger.log(`[nativo] sessao ${q.sessao} sem imagem (erros=${c.erros}, recebidos=${c.recebidos}); volta ao WebRTC`);
+          encerrarRecepcao(q.sessao, 'falha', { avisar: true });
+        }
       };
       if (p.start) p.start();
     }
@@ -177,12 +206,12 @@
         await receberOferta(msg);
       } else if (msg.type === 'nativo-resposta') {
         if (envio.sessoes.get(msg.sessao) !== de) return;
-        if (!msg.aceita) envio.sessoes.delete(msg.sessao);
+        if (!msg.aceita) soltarEnvio(msg.sessao);
         await d.api.resposta({ sessao: msg.sessao, aceita: msg.aceita, porta: msg.porta, endereco: msg.endereco,
           motivo: msg.motivo });
       } else if (msg.type === 'nativo-fim') {
         if (envio.sessoes.get(msg.sessao) === de) {
-          envio.sessoes.delete(msg.sessao);
+          soltarEnvio(msg.sessao);
           await d.api.fimEnvio(msg.sessao, msg.motivo);
         }
         const e = recepcao.get(msg.sessao);
@@ -193,8 +222,14 @@
     /** Eventos do main: fins que ele decidiu (exe, silencio, TCHAU) e queda do exe. */
     function aoEventoMain(ev) {
       if (!ev) return;
-      if (ev.tipo === 'envio-fim') {
-        if (envio.sessoes.delete(ev.sessao)) {
+      if (ev.tipo === 'envio-entregando') {
+        if (envio.sessoes.get(ev.sessao) === String(ev.peerId)) {
+          cobrir(ev.peerId, true);
+          logger.log(`[nativo] video nativo chegando a ${ev.peerId}: video WebRTC dele suspenso`);
+        }
+      } else if (ev.tipo === 'envio-fim') {
+        if (envio.sessoes.has(ev.sessao)) {
+          soltarEnvio(ev.sessao);
           d.enviarSinal({ type: 'nativo-fim', to: ev.peerId, sessao: ev.sessao, motivo: ev.motivo });
         }
       } else if (ev.tipo === 'envio-caiu') {
@@ -204,6 +239,7 @@
         }
         envio.sessoes.clear();
         envio.ativo = false;
+        for (const peerId of [...cobertos]) cobrir(peerId, false);
       } else if (ev.tipo === 'recepcao-fim') {
         // O main ja fechou a sessao dele: so avisa quem transmite e devolve o tile.
         encerrarRecepcao(ev.sessao, ev.motivo, { avisar: true, contarAoMain: false });
@@ -219,6 +255,7 @@
           d.api.fimEnvio(sessao, 'fim');
         }
       }
+      cobertos.delete(id); // saiu: nada a religar
       for (const [sessao, e] of [...recepcao]) if (e.origem === id || e.de === id) encerrarRecepcao(sessao, 'fim');
     }
 
@@ -237,13 +274,15 @@
     return {
       iniciarEnvio, ofertar, pararEnvio, pausar, aoMensagem, aoEventoMain, aoPorta, streamParaTile, peerSaiu,
       encerrarRecepcoes, encerrarTudo,
+      /** O video nativo ja chega a este espectador (o app mantem o WebRTC de video dele suspenso). */
+      cobre: (peerId) => cobertos.has(String(peerId)),
       get enviando() { return envio.ativo; },
       get sessoesEnvio() { return new Map(envio.sessoes); },
       get sessoesRecepcao() { return new Map(recepcao); },
     };
   }
 
-  const api = { criarSalaNativa };
+  const api = { criarSalaNativa, MAX_ERROS_DECODER, MAX_QUADROS_SEM_IMAGEM };
   root.GoLive = root.GoLive || {};
   root.GoLive.videonativoSala = api;
   if (typeof module !== 'undefined') module.exports = api;

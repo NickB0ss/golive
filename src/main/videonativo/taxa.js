@@ -28,6 +28,7 @@ const SUBIDAS_ATRASO = 3; // atraso medio crescendo em 3 relatorios seguidos...
 const ATRASO_ALTO_US = 10000; // ...e o ultimo acima de 10 ms
 const FATOR_CORTE = 0.8;
 const FATOR_RECEBIDO = 0.85; // no corte, o alvo tambem fica abaixo do que de fato chegou (o GCC do WebRTC faz igual)
+const FATOR_ESTRANGULOU = 0.8; // ...se chegou menos de 80 % do que o encoder produziu
 const FATOR_SUBIDA = 1.1;
 const FOLGA_MS = 5000;
 const ESPERA_POS_CORTE_MS = 1000; // um corte so mostra efeito na janela de perda seguinte
@@ -146,8 +147,11 @@ class ControleTaxa {
   /**
    * Um RELATORIO verificado (campos de `lerRelatorio`). Devolve o novo alvo em kbps, ou null se
    * nao mudou (ou se o relatorio veio cedo demais e foi descartado).
+   * @param {{kbpsEnviado?:number}} [op] kbpsEnviado: o que o encoder produziu no ultimo segundo.
+   *   O kbps recebido so vira teto no corte quando fica bem abaixo disso (a rede estrangulou); sem
+   *   o dado, vale como antes.
    */
-  relatorio(r) {
+  relatorio(r, { kbpsEnviado } = {}) {
     const agora = this.agora();
     if (agora - this._ultimoEm < RELATORIO_MIN_MS) {
       this.contadores.relatorio_excesso++;
@@ -179,8 +183,13 @@ class ControleTaxa {
       this._corteEm = agora;
       this.contadores.cortes++;
       const motivo = subindo ? 'atraso' : `perda ${(100 * this.perda).toFixed(1)}%`;
-      // Queda grande de banda: -20 % por segundo demoraria; o kbps recebido diz quanto passa.
-      const novo = Math.min(this.kbps * FATOR_CORTE, r.kbps > 0 ? r.kbps * FATOR_RECEBIDO : Infinity);
+      // Queda grande de banda: -20 % por segundo demoraria; o kbps recebido diz quanto passa. Mas so
+      // quando chegou bem menos do que saiu: com a tela parada o encoder produz pouco, o recebido e
+      // baixo por isso, e usa-lo como teto derrubava a taxa a ~1,7 Mbps e ela levava ~90 s para
+      // voltar (1a rodada de 2 PCs, 02/12/2026).
+      const estrangulou = typeof kbpsEnviado !== 'number' || r.kbps < kbpsEnviado * FATOR_ESTRANGULOU;
+      const tetoRecebido = r.kbps > 0 && estrangulou ? r.kbps * FATOR_RECEBIDO : Infinity;
+      const novo = Math.min(this.kbps * FATOR_CORTE, tetoRecebido);
       return this._mudar(Math.max(this.piso, Math.round(novo)), motivo);
     }
     if (!congestao && agora - this._folgaDesde >= FOLGA_MS && this.kbps < this.teto) {

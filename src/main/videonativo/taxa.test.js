@@ -97,6 +97,19 @@ test('controle: no corte o alvo fica abaixo do que de fato chegou', () => {
   assert.equal(c.relatorio(rel({ recebidos: 50, kbps: 8000 })), 6800);
 });
 
+test('controle: o kbps recebido so vira teto quando chegou bem menos do que o encoder produziu', () => {
+  // Tela parada (1a rodada de 2 PCs, 02/12/2026): o encoder produziu ~1,9 Mbps, chegou ~1,9 Mbps e
+  // houve perda. Antes o corte ia a 85 % do recebido (1671 kbps); agora so os 20 % de sempre.
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 9600, teto: 12000, agora: () => t });
+  t += 200;
+  assert.equal(c.relatorio(rel({ recebidos: 90, kbps: 1966 }), { kbpsEnviado: 2000 }), 7680);
+  // Rede estrangulada: saiu 9 Mbps e chegou 3 Mbps -> o recebido manda.
+  const d = new ControleTaxa({ kbps: 9600, teto: 12000, agora: () => t });
+  t += 200;
+  assert.equal(d.relatorio(rel({ recebidos: 90, kbps: 3000 }), { kbpsEnviado: 9000 }), 2550);
+});
+
 test('controle: atraso medio subindo 3 vezes seguidas e acima de 10 ms corta', () => {
   let t = 0;
   const c = new ControleTaxa({ kbps: 10000, teto: 20000, agora: () => t });

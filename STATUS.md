@@ -3,6 +3,14 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 02/12/2026 — versão 0.30.1: consertos da primeira rodada com 2 PCs
+
+Na primeira rodada real (este PC transmitindo pelo nativo, heitor assistindo), o exe ficou em 58–61 fps
+o tempo todo, mas a rede perdeu 6–16 % porque o WebRTC continuava mandando o vídeo em paralelo, o
+controle de taxa derrubou a taxa à toa com a tela parada e o encoder passava do alvo. A 0.30.1 suspende
+o vídeo WebRTC de quem já recebe o nativo (volta sozinho se o nativo parar), conserta o corte de taxa e
+limita a rajada do encoder.
+
 ## 02/12/2026 — versão 0.30.0: pipeline nativo P2.6 (ligar na sala), falta testar com 2 PCs
 
 Lançada a 0.30.0 com tudo abaixo (P1.2 a P2.6) e o conserto do smoke de abertura, que deixava o job

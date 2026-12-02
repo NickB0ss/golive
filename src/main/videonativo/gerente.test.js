@@ -188,3 +188,24 @@ test('recepcao: quadro vai ao renderer; fim vira evento e a porta fecha depois d
   assert.equal(porta.fechou, true);
   assert.equal(g.porta, null);
 });
+
+test('primeiro RELATORIO com quadros completos avisa que o nativo chega; o kbps produzido vai ao corte', async () => {
+  const { g, filhos, eventos } = montar();
+  await g.iniciarEnvio({ sourceId: 'window:5:0', kbps: 9600 });
+  const o = g.novaSessaoEnvio('7');
+  // Metrica do exe: o encoder produziu ~2 Mbps (tela parada).
+  filhos[0].linha({ t: 1, kbps_reais: 2000 });
+  const base = { evento: 'relatorio', sessao: o.sessao, esperados: 100, recebidos: 100, kbps: 1966, atrasoMedioUs: 0,
+    ecoTempo: 0, ecoEsperaUs: 0 };
+  filhos[0].linha({ ...base, quadrosCompletos: 0 });
+  filhos[0].linha({ ...base, quadrosCompletos: 12 });
+  filhos[0].linha({ ...base, quadrosCompletos: 12 });
+  await tick();
+  assert.deepEqual(eventos, [{ tipo: 'envio-entregando', sessao: o.sessao, peerId: '7' }]);
+  // Perda com o recebido igual ao produzido: corte de 20 %, nao 85 % do recebido.
+  const s = g.envio.get(o.sessao);
+  s.taxa._ultimoEm = -Infinity; // fora da janela de 100 ms entre relatorios
+  filhos[0].linha({ ...base, recebidos: 90, quadrosCompletos: 12 });
+  await tick();
+  assert.deepEqual(filhos[0].comandos.at(-1), { cmd: 'kbps', valor: 7680 });
+});
