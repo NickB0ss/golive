@@ -3,7 +3,7 @@ tipo: decisao
 id: D-06
 titulo: "Transporte UDP próprio em vez de WebRTC para o vídeo nativo"
 data: 2026-11-25
-status: proposta, depende do portão da Fase 1
+status: aceita (portão da Fase 1 aceito em 01/12/2026, D-14)
 fase: 2
 tags: [golive, transmissao]
 aliases: [D-06]

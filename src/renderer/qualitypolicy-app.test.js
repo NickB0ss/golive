@@ -13,6 +13,12 @@ const peerquality = require('./peerquality');
 const screenres = require('./screenres');
 const sourceswap = require('./sourceswap');
 const capturequality = require('./capturequality');
+// Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: as funcoes do app avisam a ela, mas estes
+// testes nao tratam do video nativo.
+const SALA_NATIVA_NULA = Object.freeze({
+  ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
+  encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
+});
 const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 // Executa as funcoes de producao, sem carregar o DOM do app nem manter uma
@@ -36,7 +42,7 @@ function setup() {
   }
   const session = { mesh, sig: { send() {} } };
   const applied = [];
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA,
     config, qualitypolicy, peerquality, screenres, sourceswap, parseKind: meshModule.parseKind,
     cfg: config.load(null), currentSession: session, localStream: { getVideoTracks: () => [track] },
     captureQuality: capturequality.create(),

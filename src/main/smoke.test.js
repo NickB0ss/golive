@@ -176,7 +176,7 @@ test('unknownBootChannel: so os canais do boot e o send ignorado passam', () => 
   for (const c of smoke.BOOT_IPC) assert.equal(smoke.unknownBootChannel(c), null);
   for (const c of smoke.IGNORED_BOOT_SEND) assert.equal(smoke.unknownBootChannel(c), null);
   assert.equal(smoke.unknownBootChannel('room:join'), 'room:join');
-  assert.deepEqual(smoke.IGNORED_BOOT_SEND, ['power:keep-awake']);
+  assert.deepEqual(smoke.IGNORED_BOOT_SEND, ['power:keep-awake', 'gpu:prioridade']);
 });
 
 test('as flags de GPU de producao do smoke continuam no topo de src/main.js', () => {

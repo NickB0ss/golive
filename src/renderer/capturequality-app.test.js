@@ -7,6 +7,12 @@ const path = require('node:path');
 const vm = require('node:vm');
 const capturequality = require('./capturequality');
 const config = require('./config');
+// Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: as funcoes do app avisam a ela, mas estes
+// testes nao tratam do video nativo.
+const SALA_NATIVA_NULA = Object.freeze({
+  ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
+  encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
+});
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 function functionSource(name) {
   const start = source.search(new RegExp(`  (?:async )?function ${name}\\(`));
@@ -28,7 +34,7 @@ function setup() {
     setTimeout: fn => { timers.set(++id, fn); return id; },
     clearTimeout: key => timers.delete(key),
   });
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA,
     config, captureQuality: controller,
     localStream: { getVideoTracks: () => [track] }, captureTrack: track,
     currentSession: { mesh: { peers: new Map() } },

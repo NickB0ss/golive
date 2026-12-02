@@ -184,3 +184,27 @@ test('resposta inesperada do PowerShell (nao-JSON) e tratada como sem cobertura,
   assert.equal(result.ok, false);
   assert.ok(calls.some(isElevation));
 });
+
+test('UDP (video nativo): regra propria "GoLive UDP" na faixa, consultada pelo nome dela', async () => {
+  const { firewallRuleScript: script, firewallQueryScript: consulta } = require('./firewall');
+  const s = script('9020-9030', 'C:\\GoLive\\GoLive.exe', 'UDP', 'GoLive UDP');
+  assert.match(s, /\$ruleName = 'GoLive UDP'/);
+  assert.match(s, /\$protocol = 'UDP'/);
+  assert.match(s, /\$port = '9020-9030'/);
+  assert.match(consulta('GoLive UDP'), /-DisplayName 'GoLive UDP'/);
+  // O padrao continua o da sinalizacao.
+  assert.match(script(9000, 'C:\\GoLive\\GoLive.exe'), /\$protocol = 'TCP'/);
+  assert.match(consulta(), /-DisplayName 'GoLive'/);
+
+  const { ensureFirewallRule: garantir } = require('./firewall');
+  const chamadas = [];
+  const exec = async (cmd) => {
+    chamadas.push(cmd);
+    return { stdout: JSON.stringify({ LocalPort: '9020-9030', Program: 'C:\\GoLive\\GoLive.exe' }) };
+  };
+  assert.deepEqual(await garantir('9020-9030', { exec, execPath: 'C:\\GoLive\\GoLive.exe', protocolo: 'UDP' }),
+    { ok: true });
+  assert.equal(chamadas.length, 1); // ja coberta: nada de UAC
+  const enviado = Buffer.from(chamadas[0].split(' ').pop(), 'base64').toString('utf16le');
+  assert.match(enviado, /-DisplayName 'GoLive UDP'/);
+});

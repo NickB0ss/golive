@@ -28,8 +28,8 @@
  *   - handlers de IPC alem dos tres do boot (i18n:get, app:version,
  *     network:address, esse ultimo respondendo "sem rede"). Detecta: todo
  *     `send`/`sendSync` (eventos `ipc-message`/`ipc-message-sync`) fora de
- *     BOOT_IPC e de IGNORED_BOOT_SEND (`power:keep-awake`, efeito colateral
- *     sem resposta) e todo `invoke` sem handler cuja rejeicao chega ao
+ *     BOOT_IPC e de IGNORED_BOOT_SEND (`power:keep-awake` e `gpu:prioridade`,
+ *     efeitos colaterais sem resposta) e todo `invoke` sem handler cuja rejeicao chega ao
  *     console; ambos viram `ipcSemHandler` e reprovam. Um `invoke` novo com
  *     `.catch` proprio na pagina NAO e visto (o Electron nao emite evento
  *     publico para `invoke`).
@@ -53,7 +53,9 @@ const EXIT = { OK: 0, FAILED: 1, TIMEOUT: 2 };
 const BOOT_IPC = ['i18n:get', 'app:version', 'network:address'];
 
 /** `send` do boot que o smoke deliberadamente ignora (sem resposta, sem efeito aqui). */
-const IGNORED_BOOT_SEND = ['power:keep-awake'];
+// `gpu:prioridade` (0.29.0, #103): a pagina manda a opcao salva ao abrir; sem ela na lista o
+// smoke do empacotamento reprovava desde entao.
+const IGNORED_BOOT_SEND = ['power:keep-awake', 'gpu:prioridade'];
 
 /**
  * Switches que a producao liga no topo de src/main.js e que mudam como a GPU

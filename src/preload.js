@@ -215,4 +215,26 @@ contextBridge.exposeInMainWorld('golive', {
     onMaximizeChange: (callback) =>
       ipcRenderer.on('window:maximize-changed', (_event, isMax) => callback(isMax)),
   },
+
+  /** Video nativo (P2.6, src/main/videonativo/ipc.js). Os quadros chegam por uma MessagePort que o
+   * main manda na primeira sessao recebida; ela e repassada a pagina por window.postMessage
+   * ('golive:nativo-porta'), porque a porta nao atravessa o contextBridge. */
+  nativo: {
+    habilitado: () => ipcRenderer.invoke('nativo:habilitado'),
+    iniciarEnvio: (op) => ipcRenderer.invoke('nativo:iniciar-envio', op),
+    novaSessao: (peerId) => ipcRenderer.invoke('nativo:nova-sessao', peerId),
+    resposta: (r) => ipcRenderer.invoke('nativo:resposta', r),
+    fimEnvio: (sessao, motivo) => ipcRenderer.invoke('nativo:fim-envio', { sessao, motivo }),
+    pararEnvio: () => ipcRenderer.invoke('nativo:parar-envio'),
+    pausar: (pausado) => ipcRenderer.invoke('nativo:pausar', pausado),
+    aceitarOferta: (o) => ipcRenderer.invoke('nativo:aceitar-oferta', o),
+    fimRecepcao: (sessao, motivo) => ipcRenderer.invoke('nativo:fim-recepcao', { sessao, motivo }),
+    onEvento: (callback) => ipcRenderer.on('nativo:evento', (_event, e) => callback(e)),
+  },
+});
+
+// A MessagePort dos quadros (nativo:porta) nao passa pelo contextBridge: vai para o mundo da pagina
+// por postMessage, que transfere a porta junto.
+ipcRenderer.on('nativo:porta', (evento) => {
+  window.postMessage('golive:nativo-porta', '*', evento.ports);
 });

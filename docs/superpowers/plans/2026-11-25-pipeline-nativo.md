@@ -9,7 +9,51 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. **01/12/2026 (noite):** P0.2 feito em parte (1 rodada off e 1 high com Dead by Daylight;
+2. **02/12/2026: P2.6 em código, falta o teste com 2 PCs.** O exe manda por UDP (sessões pelo stdin,
+   `native/media/enviador.*`); a sinalização tem `nativo-oferta/resposta/fim`; o main sobe o exe e a
+   porta (`src/main/videonativo/{gerente,ipc}.js`); o renderer oferece, aceita e troca o vídeo do tile
+   (`src/renderer/videonativo-sala.js`). Ligado só com `GOLIVE_VIDEO_NATIVO=1` em quem transmite; o
+   WebRTC continua em paralelo. Num PC só, o caminho ao vivo passou na bancada
+   (`npx electron tools/media-nativo/receptor-bancada.js --ao-vivo`). **Próximo: o roteiro de 2 PCs do
+   P2.6 (abaixo) e depois o P2.7.**
+   **02/12/2026: P2.5 feito na bancada.** 1080p60 gravado pelo exe toca liso pelo protocolo UDP de
+   verdade (60 fps exibidos, 0 descartes), com a porta do main (`src/main/videonativo/porta.js`) e o
+   decodificador do renderer (`src/renderer/videonativo.js`). A track ainda não entra no tile do app:
+   isso depende de saber de quem é a sessão, que é o **P2.6 (próximo)**. Bancada:
+   `node tools/media-nativo/gravar-amostra.js` e
+   `npx electron tools/media-nativo/receptor-bancada.js --arquivo lab-out/media-nativo/amostra-1080p60.h264`.
+   **01/12/2026: Fase 1 encerrada.** O dono aceitou o portão do P1.7 com as duas rodadas de ~1 min
+   ([[D-14-portao-da-fase-1-aceito|D-14]]). **Próximo: Fase 2, P2.5** (receptor com WebCodecs): já dá
+   para gravar um `.h264` de teste com `golive-media --saida` e tocar num tile por um script de envio.
+   P2.1–P2.4 já estão prontos em JS (e o reenvio em C++); ligar na sala é o P2.6.
+   **01/12/2026 (noite), P1.7 em parte:** duas rodadas de ~1 min com Dead by Daylight em 1080p
+   (uma com o GoLive fechado, outra com ele aberto capturando a tela). O exe ficou em 60 fps de captura
+   e ~59–60 de encode nas duas, enquanto o app, na mesma hora, capturava 33–37 fps. O portão passou nas
+   duas, mas cada uma teve só 1 minuto completo (o portão pede 5 min, 3 vezes, nos dois jogos). Falta:
+   uma rodada de 5 min sem Ctrl+C (o importante: minutos seguidos) e, se der, o Fortnite. Ver Registro
+   e [[P-02-captura-do-chromium-passa-pela-cpu|P-02]].
+   **02/12/2026:** P1.6 feito (`tools/media-nativo/rodar.js` + `resumo.js`). **Próximo: P1.7, precisa
+   de jogo.** Com o Dead by Daylight aberto em 1080p e o GoLive fechado:
+   `node tools/media-nativo/rodar.js --rotulo dbd-1080p --janela-titulo "Dead by Daylight"` (5 min,
+   3 vezes), e o mesmo com o GoLive transmitindo a mesma cena para o `cap=` de comparação. O resumo
+   de cada rodada (com o portão) fica em `lab-out/media-nativo/`.
+   **02/12/2026 (madrugada):** P1.5 feito: o exe grava H.264 do encoder de hardware (NVIDIA H.264
+   Encoder MFT aqui), conferido por `node tools/media-nativo/conferir-h264.js` (decodifica no ffmpeg
+   sem erro). Próximo: **P1.6** (resumo de uma rodada de 5 min em `tools/media-nativo/rodar.js`; as
+   métricas da linha JSON já estão quase todas prontas) e depois a medição com jogo do **P1.7**, que
+   também fecha os critérios com jogo do P1.3 e do P1.4.
+   **01/12/2026 (madrugada):** P1.4 feito (conversão NV12 na GPU, cores conferidas byte a byte).
+   Próximo: **P1.5, encoder MFT de hardware** (entra na thread do pipeline, depois do `Converter`,
+   em `native/media/main.cc`). Pendentes que precisam de jogo aberto: o critério do P1.3 (abaixo) e o
+   do P1.4 (`conversao_ms_p95` < 2 ms; sem jogo dá 3–6 ms, com a GPU em clock baixo).
+   **01/12/2026 (fim da noite):** P1.2 e P1.3 feitos no Windows. A captura WGC funciona (janela e
+   monitor, redimensionamento, janela fechada → saída 4), conferida com a bancada
+   `node tools/media-nativo/captura-janela.js`. **Falta do P1.3 só o critério com jogo:** rodar
+   `golive-media.exe --janela <hwnd do jogo> --fps 60` com Dead by Daylight aberto e ver
+   `captura` acompanhar o FPS do jogo até 60. Depois: **P1.4** (BGRA → NV12 na GPU).
+   P1.2 concluído no Windows (dispositivo D3D11 no adaptador do
+   monitor, prioridade lida de volta na métrica `gpu`; ver Registro).
+   **01/12/2026 (noite):** P0.2 feito em parte (1 rodada off e 1 high com Dead by Daylight;
    ver Registro e [[P-01-gpu-saturada-pelo-jogo|P-01]]). HIGH ajuda pouco e custa ~10 fps no jogo; a
    captura fica em 30–35 fps nos dois modos. **P0.3 decidido:** prioridade desligada por padrão,
    com opção em Configurações → Diagnóstico. P2.3 em C++ concluído (#104). **P0.4:** 0.29.0
@@ -134,74 +178,126 @@ Decisões: [[D-03-processo-auxiliar-golive-media|D-03]], [[D-04-so-apis-do-windo
 ### P1.2 — Dispositivo D3D11 com prioridade
 - **O que faz:** cria o dispositivo de GPU certo, já com prioridade alta.
 - **Passos:**
-  - [ ] Escolher o adaptador do monitor capturado (LUID via `IDXGIOutput`), não o adaptador 0.
+  - [x] Escolher o adaptador do monitor capturado (LUID via `IDXGIOutput`), não o adaptador 0.
         Há PCs com duas GPUs iguais ([[P-07-duas-gpus-e-desktop-duplication|P-07]]).
-  - [ ] `D3D11CreateDevice` com `D3D11_CREATE_DEVICE_VIDEO_SUPPORT | BGRA_SUPPORT`.
-  - [ ] `IDXGIDevice::SetGPUThreadPriority(7)` e `D3DKMTSetProcessSchedulingPriorityClass(HIGH)`
-        no próprio processo (reaproveitar `gpu_priority.cc`).
-  - [ ] `ID3D10Multithread::SetMultithreadProtected(TRUE)` (a captura chega em outra thread).
+        (`native/media/dispositivo.cc`: origem → HMONITOR → saída DXGI → adaptador. `--monitor N`
+        segue a ordem do `EnumDisplayMonitors`; janela usa `MonitorFromWindow`.)
+  - [x] `D3D11CreateDevice` com `D3D11_CREATE_DEVICE_VIDEO_SUPPORT | BGRA_SUPPORT`.
+  - [x] `IDXGIDevice::SetGPUThreadPriority(7)` e `D3DKMTSetProcessSchedulingPriorityClass(HIGH)`
+        no próprio processo (reaproveitar `gpu_priority.cc`). Argumento novo
+        `--prioridade-gpu off|high|realtime` (padrão high), para o P1.7 medir com e sem.
+  - [x] `ID3D10Multithread::SetMultithreadProtected(TRUE)` (a captura chega em outra thread).
 - **Pronto quando:** a métrica imprime o nome do adaptador e a prioridade lida de volta.
 
 ### P1.3 — Captura WGC
 - **O que faz:** recebe os quadros do jogo como textura, sem cópia para a CPU.
 - **Passos:**
-  - [ ] C++/WinRT (já vem no Windows SDK): `GraphicsCaptureItem` a partir do HWND
+  - [x] C++/WinRT (já vem no Windows SDK): `GraphicsCaptureItem` a partir do HWND
         (`IGraphicsCaptureItemInterop::CreateForWindow`) e do HMONITOR (`CreateForMonitor`).
-  - [ ] `Direct3D11CaptureFramePool::CreateFreeThreaded` com 2 buffers, `BGRA8`.
-  - [ ] `IsBorderRequired(false)` quando disponível (Windows 11) e `IsCursorCaptureEnabled(true)`.
-  - [ ] Tratar `FrameArrived`: pegar a textura, copiar para uma textura própria (`CopyResource`, na GPU)
-        e soltar o quadro do pool na hora.
-  - [ ] Mudança de tamanho da janela: recriar o pool com o tamanho novo.
-  - [ ] Mapear a fonte escolhida no app para HWND/HMONITOR: janela já vem como
+        (`native/media/captura.{h,cc}`, liga `windowsapp.lib`.)
+  - [x] `Direct3D11CaptureFramePool::CreateFreeThreaded` com 2 buffers, `BGRA8`.
+  - [x] `IsBorderRequired(false)` quando disponível (Windows 11) e `IsCursorCaptureEnabled(true)`.
+  - [x] Tratar `FrameArrived`: pegar a textura, copiar para uma textura própria (`CopyResource`, na GPU)
+        e soltar o quadro do pool na hora. (`CopySubresourceRegion` do conteúdo para um anel de
+        3 texturas; teto de FPS por prazo no carimbo do quadro.)
+  - [x] Mudança de tamanho da janela: recriar o pool com o tamanho novo.
+  - [x] Mapear a fonte escolhida no app para HWND/HMONITOR: janela já vem como
         `window:<hwnd>:0` (ver `audio:pidForSource` em `main.js`); monitor precisa casar o
         `display_id` do Electron com o HMONITOR (`EnumDisplayMonitors` + nome do dispositivo).
+        (Feito pelo retângulo físico: `golive-media --listar-monitores` + `screen.dipToScreenRect`
+        do display da fonte, em `src/main/videonativo/origem.js`. Chamar isso do main fica no P2.6.)
+  - [x] Achado: o WGC entrega no máximo ~60 fps por padrão ([[P-11-wgc-limita-a-60-fps-por-padrao|P-11]]);
+        o exe pede `MinUpdateInterval` = metade do intervalo.
+  - [x] Achado: o `GraphicsCaptureItem::Closed` não chega sem laço de mensagens; o exe confere
+        `IsWindow` a cada segundo e sai com 4 quando a janela fecha.
+  - [x] Critério com jogo (abaixo). (01/12/2026, Dead by Daylight 1080p: o WGC entregou ~81 quadros/s,
+        perto do FPS do jogo, e a captura ficou em 60 com o teto em 60, mín. 58.)
 - **Não faz:** fallback por Desktop Duplication (fica para a Fase 4 se precisar).
 - **Pronto quando:** com o jogo aberto, a métrica `captura.fps` acompanha o FPS do jogo até o teto pedido.
 
 ### P1.4 — Conversão BGRA → NV12 na GPU
 - **O que faz:** converte para o formato que o encoder de hardware come.
 - **Passos:**
-  - [ ] `ID3D11VideoDevice` + `ID3D11VideoProcessor`, entrada BGRA, saída NV12 no tamanho alvo
+  - [x] `ID3D11VideoDevice` + `ID3D11VideoProcessor`, entrada BGRA, saída NV12 no tamanho alvo
         (aqui também mora a redução 1080p→720p da escada de qualidade).
-  - [ ] Pool de 3–4 texturas NV12 de saída, reaproveitadas.
-  - [ ] Espaço de cor BT.709, faixa limitada (o que o H.264 sinaliza por padrão).
+        (`native/media/conversao.{h,cc}`; `--altura N` reduz proporcional, par, nunca aumenta.
+        Roda numa thread de pipeline que pega sempre o quadro mais novo da captura; o que fica
+        para trás conta em `descartados`. A entrega captura → pipeline é `Captura::PegarQuadro`.)
+  - [x] Pool de 3–4 texturas NV12 de saída, reaproveitadas. (4.)
+  - [x] Espaço de cor BT.709, faixa limitada (o que o H.264 sinaliza por padrão).
+        (Conferido por `node tools/media-nativo/conferir-nv12.js [--altura 360]`: fundo #111111 →
+        Y/U/V 31/128/128 e quadrado #ee3333 → 94/109/210, exatamente o esperado.)
+  - [x] Tempo da conversão: do envio do Blt até a GPU passar de uma `ID3D11Fence` (o exe dorme no
+        evento). Timestamp de GPU não serve: fica na fila 3D e o Blt roda no bloco de vídeo, mede
+        0 ms. Espera ativa com `yield` criava caudas de ~15 ms (quantum do Windows). O número
+        inclui a cópia da captura que está antes na fila.
+  - [ ] Critério com jogo (abaixo). **Não atingido** (01/12/2026, Dead by Daylight 1080p): p95 de 4,7 ms
+        com o exe sozinho e de 10,1 ms (máx. 12,1) com o app capturando ao mesmo tempo; mediana 0,8 e 1,2 ms.
+        O número mede do envio do Blt até a GPU terminar, com a espera na fila atrás do jogo e da cópia
+        da captura; o critério de 2 ms supunha tempo só de GPU. Não segurou o FPS: conversão e encode
+        somados cabem nos 16,7 ms de um quadro a 60 fps, e o encode ficou em ~60. Rever o critério ou
+        aceitar, junto com o portão do P1.7.
 - **Pronto quando:** `conversao.ms` p95 < 2 ms com o jogo aberto.
 
 ### P1.5 — Encoder MFT de hardware
 - **O que faz:** codifica H.264 na placa (NVENC, AMF ou QSV) a partir da textura NV12.
 - **Passos:**
-  - [ ] `MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)`
-        filtrando pelo LUID do adaptador (`MFT_ENUM_ADAPTER_LUID`).
-  - [ ] `IMFDXGIDeviceManager` com o dispositivo do P1.2; MFT assíncrono
-        (`METransformNeedInput` / `METransformHaveOutput`).
-  - [ ] `ICodecAPI`: `AVLowLatencyMode=true`, `AVEncCommonRateControlMode=CBR`,
+  - [x] `MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)`
+        filtrando pelo LUID do adaptador (`MFT_ENUM_ADAPTER_LUID`). (`MFTEnum2`, que aceita o filtro
+        de LUID; `native/media/codificador.{h,cc}`.)
+  - [x] `IMFDXGIDeviceManager` com o dispositivo do P1.2; MFT assíncrono
+        (`METransformNeedInput` / `METransformHaveOutput`). Eventos por `BeginGetEvent` numa thread do
+        Media Foundation; a saída é gravada lá. A thread do pipeline só converte e entrega um quadro
+        quando o MFT pediu entrada e há no máximo 2 em voo; senão o quadro é descartado antes da
+        conversão. Entrada sem saída em 500 ms conta em `perdidos` e não trava o pipeline.
+  - [x] `ICodecAPI`: `AVLowLatencyMode=true`, `AVEncCommonRateControlMode=CBR`,
         `AVEncCommonMeanBitRate`, `AVEncMPVGOPSize` longo, `AVEncMPVDefaultBPictureCount=0`,
-        perfil High ou Main.
-  - [ ] Keyframe sob pedido: `CODECAPI_AVEncVideoForceKeyFrame` ao receber `{"cmd":"keyframe"}`.
-  - [ ] Mudança de bitrate ao vivo com `{"cmd":"kbps"}`.
-  - [ ] Saída Annex B (com SPS/PPS em todo IDR) gravada no arquivo do `--saida`.
-  - [ ] Se nenhum MFT de hardware existir: sair com erro claro (código 3). Sem encoder de software aqui.
+        perfil High ou Main. (GOP de 60 s. O MFT da NVIDIA recusa o `BPictureCount` com
+        `E_INVALIDARG`, mas em baixa latência não gera B: `has_b_frames=0` no ffprobe.)
+  - [x] Keyframe sob pedido: `CODECAPI_AVEncVideoForceKeyFrame` ao receber `{"cmd":"keyframe"}`.
+  - [x] Mudança de bitrate ao vivo com `{"cmd":"kbps"}`. (Vale também para o encoder recriado.)
+  - [x] Saída Annex B (com SPS/PPS em todo IDR) gravada no arquivo do `--saida`.
+        (`native/media/annexb.{h,cc}` guarda o último SPS/PPS e põe na frente de IDR que vier sem;
+        com a NVIDIA nunca precisou, `sps_inseridos=0`. Autoteste: `golive-media --testar-annexb`.)
+  - [x] Se nenhum MFT de hardware existir: sair com erro claro (código 3). Sem encoder de software aqui.
+  - [x] Extra: cor declarada nos tipos de mídia (BT.709, faixa limitada), e o encoder escreve a VUI no
+        SPS (`color_range=tv`, `color_space=bt709` no ffprobe), para o WebCodecs do P2.5 não adivinhar.
+  - [x] Extra: mudança de tamanho da origem recria o encoder (novo SPS e IDR no mesmo arquivo).
+        A Fase 2 precisa decidir se o receptor aceita isso ou se a saída fica num tamanho fixo.
 - **Pronto quando:** o `.h264` gerado abre no VLC/ffplay sem artefatos, e `encode.ms` p95 < 8 ms.
 
 ### P1.6 — Métricas e bancada
 - **O que faz:** mede cada etapa no mesmo relógio, para comparar com o caminho atual.
 - **Passos:**
-  - [ ] Linha JSON por segundo: `captura.fps`, `conversao.fps`, `encode.fps`,
+  - [x] Linha JSON por segundo: `captura.fps`, `conversao.fps`, `encode.fps`,
         p50/p95 de `conversao.ms` e `encode.ms`, `idade_ultimo_quadro_ms`, `descartados`, `kbps_reais`.
-  - [ ] Fila máxima de 2 quadros entre captura e encode; se o encoder atrasar, descarta o mais
-        antigo e conta em `descartados` (nunca acumular atraso).
-  - [ ] `tools/media-nativo/rodar.js`: sobe o exe, coleta as linhas, gera resumo
+        (Saíram ao longo do P1.3–P1.5, como `captura`, `conversao`, `encode`, `conversao_ms_p50/p95`,
+        `encode_ms_p50/p95` etc.)
+  - [x] Fila máxima de 2 quadros entre captura e encode; se o encoder atrasar, descarta o mais
+        antigo e conta em `descartados` (nunca acumular atraso). (P1.5: o pipeline pega sempre o
+        quadro mais novo e só entrega com no máximo 2 em voo no encoder.)
+  - [x] `tools/media-nativo/rodar.js`: sobe o exe, coleta as linhas, gera resumo
         (média, p95, minutos abaixo de 55 fps) em `lab-out/media-nativo/<data>.json`.
+        (Cálculo em `resumo.js`, com testes. Grava também as linhas cruas em `.jsonl`. O resumo já
+        traz o portão do P1.7. O exe só manda p50/p95 por segundo, então o "p95 da rodada" é o p95
+        dos p95 por segundo, que fica igual ou acima do verdadeiro: lado conservador.
+        `--janela-titulo` acha o jogo pelo título da janela. Ctrl+C para e ainda grava o resumo.)
 - **Pronto quando:** uma rodada de 5 min gera o resumo sem intervenção.
 
 ### P1.7 — Medição e portão de decisão
 - **O que faz:** decide se vale construir a Fase 2.
 - **Passos:**
   - [ ] Mesmas cenas do P0.2, com o GoLive atual transmitindo e o exe gravando, um de cada vez.
-  - [ ] Comparar `encode.fps` do exe com o `cap=` do app na mesma cena.
+        (01/12: só Dead by Daylight, 2 rodadas de ~1 min, e a segunda com os dois ao mesmo tempo.)
+  - [x] Comparar `encode.fps` do exe com o `cap=` do app na mesma cena. (01/12: o app na sala sem
+        espectador, encode suspenso, então a comparação é com `captura-local: entrada=`, que mede a
+        captura do Chromium antes do encode: 33–37 fps. O exe: 60 de captura, 59 de encode.)
 - **Portão:** 1080p60 com p95 de encode < 16 ms e nenhum minuto abaixo de 55 fps em 5 min,
   nos dois jogos. Passou → Fase 2. Não passou → registrar em [[P-02-captura-do-chromium-passa-pela-cpu|P-02]] o que segurou
   (captura? conversão? encode?) antes de qualquer outra coisa.
+- **Decisão (01/12/2026):** portão **aceito** pelo dono com as duas rodadas de ~1 min com Dead by
+  Daylight (60 fps no exe × 33–37 no app, no mesmo minuto), junto com o critério não atingido do P1.4.
+  As rodadas de 5 min e o Fortnite ficam para a P2.9. Ver [[D-14-portao-da-fase-1-aceito|D-14]].
 
 ---
 
@@ -256,23 +352,65 @@ Decisões: [[D-06-transporte-udp-proprio|D-06]], [[D-07-decode-webcodecs-no-rece
 ### P2.5 — Receptor com WebCodecs
 - **O que faz:** decodifica na placa de quem assiste e mostra no tile existente.
 - **Passos:**
-  - [ ] Main recebe UDP (`dgram`), remonta e entrega quadros ao renderer por `MessagePort`
+  - [x] Main recebe UDP (`dgram`), remonta e entrega quadros ao renderer por `MessagePort`
         (ArrayBuffer transferido, sem cópia).
-  - [ ] Renderer: `VideoDecoder` com `hardwareAcceleration: 'prefer-hardware'`, `codec` derivado do SPS.
+        (`PortaVideo` em `src/main/videonativo/porta.js`, 7 testes com UDP de verdade no 127.0.0.1:
+        porta 9020–9030, OLA/NACK/PEDIR_KEYFRAME/RELATORIO de volta, TCHAU, silêncio de 5 s.
+        **Não é sem cópia:** o `MessagePortMain` do Electron só transfere portas, então o quadro é
+        copiado de processo para processo. A 8 Mbps são ~17 KB por quadro, sem custo visível. Buffer de
+        recepção do socket em 4 MB: com o padrão do Windows (~64 KB) a rajada de um keyframe 1080p
+        transbordava mesmo no 127.0.0.1 (~100 NACKs por keyframe na bancada).)
+  - [x] Renderer: `VideoDecoder` com `hardwareAcceleration: 'prefer-hardware'`, `codec` derivado do SPS.
+        (`DecodificadorNativo` em `src/renderer/videonativo.js`, 11 testes com imitações; SPS novo
+        reconfigura no keyframe; `optimizeForLatency`. Que o Chromium usou a placa não foi conferido
+        por fora; a CPU não subiu na bancada.)
   - [ ] Quadros decodificados vão para um `MediaStreamTrackGenerator` e a track entra no `<video>`
         do tile, para o resto da interface (tela cheia, rabisco, estatísticas) não mudar.
-  - [ ] Erro de decode ou buraco de referência → `PEDIR_KEYFRAME`.
+        (A track sai do gerador e toca num `<video>` na bancada. Pôr no tile do app fica para o
+        P2.6, porque o tile é de um peer e a sessão nativa só passa a ter dono com a sinalização.)
+  - [x] Erro de decode ou buraco de referência → `PEDIR_KEYFRAME`. (Também SPS faltando e fila do
+        decoder acima de 6 quadros, mas só depois do primeiro quadro decodificado: o decoder de
+        hardware leva ~300 ms para subir, e cortar ali pedia keyframe à toa.)
 - **Pronto quando:** 1080p60 de um `.h264` gravado no P1 toca liso num tile, vindo de um script de envio.
+  (Na bancada, sim; no tile do app, junto com o P2.6.)
 
 ### P2.6 — Ligar na sala
 - **O que faz:** combina o modo nativo pela sinalização e abre o caminho de rede.
 - **Passos:**
-  - [ ] Mensagens novas na sinalização: oferta do modo nativo, porta, chave da sessão.
+  - [x] Mensagens novas na sinalização: oferta do modo nativo, porta, chave da sessão.
         Mexer em `server/signaling-core.js` com testes, como as mensagens existentes.
-  - [ ] Main sobe o `golive-media.exe` ao começar a transmitir no modo nativo e o derruba ao parar.
-  - [ ] Regra de firewall UDP para a porta (reaproveitar `src/main/firewall.js`).
-  - [ ] Pausa (`Ctrl+Alt+P`) para o envio de vídeo nativo do mesmo jeito que pausa o WebRTC.
+        (`nativo-oferta`, `nativo-resposta`, `nativo-fim` como na 9.3, campos reconstruídos, 10/s por
+        remetente, `server/signaling-nativo.test.js` com 7 testes. O `endereco` da resposta: se quem
+        respondeu entrou por loopback (o host da sala), vai o endereço local por onde o emissor chegou
+        ao servidor, senão o emissor mandaria para 127.0.0.1.)
+  - [x] Main sobe o `golive-media.exe` ao começar a transmitir no modo nativo e o derruba ao parar.
+        (`src/main/videonativo/gerente.js`, 10 testes: exe na mesma fonte, uma sessão por
+        espectador, RELATORIO → `ControleTaxa` com o menor alvo entre as sessões → `{"cmd":"kbps"}`;
+        do lado de quem assiste, porta UDP + sessão + quadros por MessagePort. IPC em `ipc.js`.)
+  - [x] Envio UDP no exe (pendência do P2.3): `native/media/enviador.{h,cc}`, Winsock com uma thread,
+        OLA/keyframe no início de cada sessão, pacing de ~2 ms, NACK → `BufferReenvio`,
+        PEDIR_KEYFRAME → encoder, RELATORIO → linha de evento, silêncio de 5 s, TCHAU. Comandos novos
+        no stdin: `sessao`, `fim`, `pausa`. A volta aceita só sequência crescente (mais estrito que a
+        janela de 1024 da 8.4).
+  - [x] Regra de firewall UDP para a porta (reaproveitar `src/main/firewall.js`). (Regra própria
+        "GoLive UDP" para 9020–9030 no executável do app, pedida na primeira sessão recebida.)
+  - [x] Pausa (`Ctrl+Alt+P`) para o envio de vídeo nativo do mesmo jeito que pausa o WebRTC.
+        (`setSharePaused` → `{"cmd":"pausa"}`: OLA com estado 1, sem vídeo, keyframe na volta.)
+  - [ ] Tile: o vídeo do tile troca para o nativo no primeiro quadro decodificado, com o áudio do
+        WebRTC; volta ao WebRTC no fim da sessão. Feito em código (`videonativo-sala.js`, 10 testes);
+        falta ver num tile de verdade, com 2 PCs.
 - **Pronto quando:** dois PCs na mesma sala veem a tela pelo caminho nativo sem passo manual.
+- **Roteiro de 2 PCs (P2.6):**
+  1. Os dois PCs com este código e `npm run build:native` (a sala exige a mesma versão).
+  2. No PC que transmite: `$env:GOLIVE_VIDEO_NATIVO='1'; npm start`. No outro: `npm start`.
+  3. Criar a sala num, entrar pelo outro, compartilhar a tela (ou o jogo) e assistir.
+  4. No PC que assiste, na primeira vez, o Windows pede permissão (UAC) para a regra "GoLive UDP".
+  5. Conferir nos logs (`%APPDATA%/golive-lan/logs`): quem transmite tem `[nativo] envio ligado`,
+     `[nativo] sessao N ativa` e `[diag] nativo-envio: ... sessoes=1/1` a cada 10 s; quem assiste tem
+     `[nativo] tile ... no caminho nativo`. Sem `sessao ... ativa` em 5 s e com `sessao-fim motivo 5`:
+     o UDP não passou (firewall de algum dos lados); o tile fica no WebRTC.
+  6. Testar `Ctrl+Alt+P` (pausa e volta), trocar a fonte e parar de transmitir: o tile deve voltar ao
+     WebRTC sem ficar preto.
 
 ### P2.7 — Opção experimental e volta automática
 - **O que faz:** deixa a pessoa escolher e garante que nunca fica sem imagem.
@@ -359,5 +497,15 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-12-01 | P0.1 (build) / P1.1 (MSVC) | Windows 11, Node 26.13.1, Build Tools 2022 (MSVC 14.44, SDK 10.0.26100): `npm run build:native` gera `golive_audio.node` e `golive-media.exe` sem warnings; o exe só importa `KERNEL32.dll`; `--segundos 2` → 2 linhas JSON, saída 0. `npm test`: 2756 testes, 0 falhas, 0 pulados (teste cruzado C++×JS passa com o binário do MSVC). Falta o resto do P0.1 (log `[gpu] prioridade` com o app aberto) | [[D-11-como-compilar-o-golive-media\|D-11]] |
 | 2026-12-01 | P0.1 | `npm start` como usuário comum, compartilhando a tela: `gpu=ok(lida=4) cpu=ok` em Browser, GPU e nos Utility (rede, áudio, captura de vídeo); ao parar, `normal restaurada`. Os renderers (`Tab`) dão `0xc000000d` no D3DKMT (win32k travado pelo sandbox), com `cpu=ok` no principal: passou a ser registrado como `sem-contexto(sandbox)` em nível info (3 testes novos). HIGH não exigiu administrador | [[P-08-prioridade-high-pode-exigir-privilegio\|P-08]] |
 | 2026-12-01 | P0.2 (parcial) | Dead by Daylight, RTX 3060, 1080p60, 1 espectador na LAN, 1 rodada de ~10 min por modo. off: captura 32,7 fps (mín. 24), saída 30,9, escada oscilando 1080p/720p ~15 vezes. high: captura 35,3 (mín. 30), saída 35,4, escada parada em 1080p; jogo ~10 fps abaixo (relato), espectador viu 20–40 fps. Sem as 3 repetições, sem realtime e sem a rodada com FPS limitado | [[P-01-gpu-saturada-pelo-jogo\|P-01]] |
+| 2026-12-01 | P1.2 | RTX 3060 (driver 32.0.16.2140), 2 monitores no mesmo adaptador: a linha de métricas traz `gpu: {adaptador, luid, nivel: b100, monitores: 2, prioridade: 4, thread: 7, multithread: true}`; com `--prioridade-gpu off`, prioridade 2 e thread 0; `realtime` lido como 5 sem administrador. Códigos de saída novos: 4 (monitor/janela inexistente) e 5 (falha no D3D11). Criar o dispositivo leva ~0,6 s (carga do driver). MSVC sem warnings; `npm test` 2769/0 falhas. Caso de duas GPUs não testado (este PC tem uma) | [[P-07-duas-gpus-e-desktop-duplication\|P-07]] |
+| 2026-12-01 | P1.3 (sem jogo) | WGC em C++/WinRT, anel de 3 texturas na GPU, teto por prazo. Bancada `tools/media-nativo/captura-janela.js` (janela do Electron animando a 164 Hz, redimensiona aos 4 s, fecha aos 8 s): teto 60 → 60 fps, 144 → 144, 240 → 165 (monitor); pool recriado (802x658 → 1026x758); saída 4 ao fechar. Monitor 0 captura a 1920x1080. Idade do último quadro 1–18 ms. MSVC sem warnings; `npm test` 2779/0 falhas. Falta a rodada com jogo | [[P-11-wgc-limita-a-60-fps-por-padrao\|P-11]] |
+| 2026-12-01 | P1.4 (sem jogo) | VideoProcessor BGRA→NV12 BT.709 limitado, anel de 4 saídas, thread de pipeline com o quadro mais novo. Cores exatas na bancada (31/128/128 e 94/109/210, original e 360p). Desktop ocioso, 60 fps: `conversao_ms_p50` 0,6–1,1 ms (1080p) e 1,5–2,8 ms (720p), p95 3–6 ms; 0 descartados. Códigos de saída 7 (GPU não converte) e 8 (não gravou o `--quadro-nv12`). `npm test` 2784/0 falhas. Falta a medição com jogo | [[P-02-captura-do-chromium-passa-pela-cpu\|P-02]] |
+| 2026-12-02 | P1.5 | NVIDIA H.264 Encoder MFT (RTX 3060), High, CBR. Bancada `conferir-h264.js` (janela animada com faixa de ruído, 12 s): encode 60 fps, `encode_ms_p95` 1,4–3,7 ms (critério < 8), keyframe sob pedido no segundo seguinte, 6000 → ~1950 kbps após pedir 2000, encoder recriado na troca de tamanho, 3 IDR todos com SPS/PPS, só I e P, ffmpeg decodifica sem erro, primeiro quadro com fundo #111111 e o quadrado vermelho. Monitor 1080p: ~2 ms p50. `npm test` 2788/0 falhas. ffmpeg só como ferramenta de bancada (D-04 vale para o exe) | [[D-04-so-apis-do-windows\|D-04]] |
+| 2026-12-02 | P1.6 | `rodar.js` + `resumo.js` (7 testes). Rodada de 5 min sem intervenção contra a janela animada com ruído, achada por `--janela-titulo`: encode médio 59,9 fps (p5 58, mín. 51 no 1º segundo), minutos 59,8/59,6/60/60/60, encode p95 3,3 ms, conversão p95 6,2 ms, ~6000 kbps, 21 quadros descartados (quase todos na criação do encoder). Portão: não passou só por ser 802x658 (o critério é 1080p, com jogo). `npm test` 2795/0 falhas | [[P-02-captura-do-chromium-passa-pela-cpu\|P-02]] |
+| 2026-12-01 | P1.7 (parcial) | Dead by Daylight 1080p, RTX 3060, ~81 fps do jogo na tela (`chegada`). Rodada 1, GoLive fechado, 67 s: captura 60, encode 59,8 (mín. 52 no 1º segundo), encode p95 4,0 ms, conversão p95 4,7 ms, 11 descartados. Rodada 2, GoLive aberto capturando o monitor na mesma hora, 66 s: captura 60, encode 59,0 (p5 57), encode p95 4,2 ms, conversão p95 10,1 ms, 68 descartados (~1/s, disputa com a captura do app). App no mesmo minuto: `captura-local` 33–37 fps. Portão passou nas duas, mas com 1 minuto completo cada, um jogo só, e o app capturando o monitor enquanto o exe capturava a janela. Critério do P1.4 (conversão p95 < 2 ms) não atingido | [[P-02-captura-do-chromium-passa-pela-cpu\|P-02]] |
+| 2026-12-01 | P1.7 (portão) | Aceito pelo dono com as rodadas parciais; Fase 2 liberada. Critério do P1.4 aceito junto. Rodadas de 5 min e Fortnite ficam para a P2.9 | [[D-14-portao-da-fase-1-aceito\|D-14]] |
+| 2026-12-02 | P2.5 (bancada) | Amostra 1920x1080 gravada pelo exe (`gravar-amostra.js`, tela cheia com ruído, keyframe a cada 2 s, ~8 Mbps) mandada em laço por `enviar-h264.js` (protocolo de verdade: OLA, FEC, NACK, PEDIR_KEYFRAME, TCHAU) a `receptor-bancada.js` (porta do main + decodificador do renderer + `<video>`). Sem perda, 2 rodadas de 20 s: 1190/1190 quadros decodificados, exibidos mediana 60 (mín. 59), `avc1.64002a`, 0 NACK, 0 keyframe pedido. Perda simulada 2%: 0 quadro vencido, FEC recuperou 320, 37 NACKs, exibidos mediana 57 (mín. 54). 5%: 0 vencido, FEC 626, 169 NACKs, exibidos 55 (mín. 49): quadro que chega pelo NACK às vezes cai no mesmo ciclo de tela do seguinte; avaliar um buffer de reprodução na P2.9. Observação: o contador `atrasados` da remontagem sobe ~1 por quadro sem perda nenhuma (o FEC do último grupo chega depois do quadro entregue); separar antes da linha `[diag]` (P4.4). `npm test` 2814/0 falhas | [[D-07-decode-webcodecs-no-receptor\|D-07]] |
+| 2026-12-02 | P2.6 (código) | Exe envia por UDP (`enviador.*`, MSVC sem warnings). Bancada ao vivo num PC (`receptor-bancada.js --ao-vivo`): janela animada → captura → NVENC → UDP → `PortaVideo` → WebCodecs, 769 quadros em 15 s, exibidos mediana 60, 0 perda, 70 RELATORIOs voltando ao exe, TCHAU na saída. Sinalização (7 testes), gerente (10), firewall UDP (+1), sala do renderer (10); harnesses do `app.js` ganharam uma sala nativa nula. Smoke de abertura no código de dev: os scripts novos carregam; reprova só por `gpu:prioridade` sem handler no smoke, que vem do #103. `npm test` 2842/0 falhas. Falta o roteiro de 2 PCs | [[D-06-transporte-udp-proprio\|D-06]] |
+| 2026-12-02 | Versão 0.30.0 | Lançada com P1.2–P2.6 e o conserto do smoke (`gpu:prioridade` ignorado no boot). O instalador não leva o exe (P4.1): pelo app instalado só se assiste no modo nativo | [[D-14-portao-da-fase-1-aceito\|D-14]] |
 | 2026-12-01 | P0.3 | Decisão do dono: prioridade de GPU desligada por padrão, opção nas Configurações (Diagnóstico) nas três línguas; a variável de ambiente continua mandando para medir. 4 testes novos (troca de modo em tempo real e config) | [[D-01-prioridade-gpu-high\|D-01]] |
 | 2026-12-01 | P0.4 | Versão 0.29.0: correções da auditoria de 25/11, prioridade de GPU como opção (desligada), `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr). Roteiro de PCs reais das correções não foi rodado antes do lançamento | [[D-01-prioridade-gpu-high\|D-01]] |

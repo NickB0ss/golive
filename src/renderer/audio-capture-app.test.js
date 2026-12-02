@@ -9,6 +9,12 @@ const sourceswap = require('./sourceswap');
 const pcmPlanar = require('./pcm-planar');
 const capturequality = require('./capturequality');
 const screenrelay = require('./screenrelay');
+// Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: as funcoes do app avisam a ela, mas estes
+// testes nao tratam do video nativo.
+const SALA_NATIVA_NULA = Object.freeze({
+  ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
+  encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
+});
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
 function functionSource(name) {
@@ -35,7 +41,7 @@ function setup({ windowPid = 12, refuse = [], videoFailure = false } = {}) {
       addTrack: (t) => list.push(t), removeTrack: (t) => list.splice(list.indexOf(t), 1) };
   }
   const noop = () => {};
-  const ctx = vm.createContext({ audioCapture, sourceswap, AbortController, Map, Set, console,
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA, audioCapture, sourceswap, AbortController, Map, Set, console,
     sharing: false, swapping: false, localStream: null, currentSourceId: '', shareEpoch: 1, swapEpoch: 1,
     pendingShareAudioCaptures: new Set(), shareAudioCapture: null, stopNativeAudioFns: [],
     currentAudioMode: 'none', currentShareSound: false, currentIncludeDiscord: false,

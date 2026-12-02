@@ -94,9 +94,9 @@ Comando InterpretarLinha(const std::string& linha) {
   Leitor l{linha};
   if (!l.Consome('{')) return Invalido("JSON malformado: esperava '{'");
 
-  std::string cmd;
-  bool temCmd = false, temValor = false;
-  long long valor = 0;
+  std::string cmd, chaveHex, destino;  // `chave` e o nome de cada campo no laco abaixo
+  bool temCmd = false, temValor = false, temSessao = false;
+  long long valor = 0, sessao = 0, fecN = 10, motivo = 1;
 
   if (!l.Consome('}')) {
     for (;;) {
@@ -109,6 +109,17 @@ Comando InterpretarLinha(const std::string& linha) {
       } else if (chave == "valor") {
         if (!LerNumero(l, &valor)) return Invalido("\"valor\" precisa ser um numero inteiro");
         temValor = true;
+      } else if (chave == "sessao") {
+        if (!LerNumero(l, &sessao)) return Invalido("\"sessao\" precisa ser um numero inteiro");
+        temSessao = true;
+      } else if (chave == "fecN") {
+        if (!LerNumero(l, &fecN)) return Invalido("\"fecN\" precisa ser um numero inteiro");
+      } else if (chave == "motivo") {
+        if (!LerNumero(l, &motivo)) return Invalido("\"motivo\" precisa ser um numero inteiro");
+      } else if (chave == "chave") {
+        if (!LerString(l, &chaveHex)) return Invalido("\"chave\" precisa ser texto");
+      } else if (chave == "destino") {
+        if (!LerString(l, &destino)) return Invalido("\"destino\" precisa ser texto");
       } else if (!PularValor(l)) {
         return Invalido("JSON malformado: valor invalido em \"" + chave + "\"");
       }
@@ -131,14 +142,34 @@ Comando InterpretarLinha(const std::string& linha) {
     if (valor < kKbpsMin || valor > kKbpsMax) return Invalido("\"valor\" fora de 100..200000");
     c.tipo = TipoComando::kKbps;
     c.valor = valor;
+  } else if (cmd == "sessao" || cmd == "fim") {
+    if (!temSessao || sessao < 1 || sessao > 0xffffffffLL) return Invalido("\"sessao\" fora de 1..2^32-1");
+    c.tipo = cmd == "sessao" ? TipoComando::kSessao : TipoComando::kFim;
+    c.sessao = sessao;
+    c.chave = chaveHex;
+    c.destino = destino;
+    c.fecN = fecN;
+    c.motivo = motivo;
+  } else if (cmd == "pausa") {
+    if (!temValor || (valor != 0 && valor != 1)) return Invalido("\"pausa\" exige \"valor\" 0 ou 1");
+    c.tipo = TipoComando::kPausa;
+    c.valor = valor;
   } else {
     return Invalido("comando desconhecido: " + cmd);
   }
   return c;
 }
 
-bool Aplicar(const Comando& c, Controle* ctl) {
+bool Aplicar(const Comando& c, Controle* ctl, std::string* erro) {
   switch (c.tipo) {
+    case TipoComando::kSessao:
+    case TipoComando::kFim:
+    case TipoComando::kPausa: {
+      std::string e = "sem envio pela rede neste processo";
+      const bool ok = ctl->rede && ctl->rede(c, &e);
+      if (!ok && erro) *erro = e;
+      return ok;
+    }
     case TipoComando::kKeyframe:
       ctl->keyframePedido = true;
       return true;
@@ -159,7 +190,8 @@ void LacoStdin(Controle* ctl) {
   while (!ctl->parar && std::getline(std::cin, linha)) {
     if (linha.empty() || linha == "\r") continue;
     const Comando c = InterpretarLinha(linha);
-    if (!Aplicar(c, ctl)) std::fprintf(stderr, "golive-media: comando ignorado (%s)\n", c.erro.c_str());
+    std::string erro = c.erro;
+    if (!Aplicar(c, ctl, &erro)) std::fprintf(stderr, "golive-media: comando ignorado (%s)\n", erro.c_str());
   }
   ctl->parar = true;  // EOF ou parar
 }

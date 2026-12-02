@@ -33,8 +33,14 @@
       "type": "executable",
       "sources": [
         "native/media/main.cc",
+        "native/media/annexb.cc",
         "native/media/args.cc",
+        "native/media/captura.cc",
+        "native/media/codificador.cc",
         "native/media/controle.cc",
+        "native/media/conversao.cc",
+        "native/media/dispositivo.cc",
+        "native/media/enviador.cc",
         "native/media/metricas.cc",
         "native/media/pacote.cc",
         "native/media/pacote_vetores.cc",
@@ -46,6 +52,8 @@
       "conditions": [
         ["OS=='win'", {
           "win_delay_load_hook": "false",
+          "sources": [ "native/src/gpu_priority.cc" ],
+          "libraries": [ "d3d11.lib", "dxgi.lib", "user32.lib", "windowsapp.lib", "mfplat.lib", "mfuuid.lib", "ole32.lib", "ws2_32.lib" ],
           "msvs_settings": {
             "VCCLCompilerTool": {
               "ExceptionHandling": 1,

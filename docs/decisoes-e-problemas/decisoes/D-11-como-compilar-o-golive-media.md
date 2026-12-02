@@ -49,5 +49,14 @@ O caminho `_WIN32` do código foi conferido com MinGW (`-static`), não com MSVC
   roda sem o Node instalado. `golive-media.exe --segundos 2` imprime 2 linhas JSON e sai com 0
   (com o stdin aberto; com o stdin em EOF ele sai antes, como manda o protocolo).
 
+- P1.2 (01/12/2026): no Windows o target liga `d3d11.lib`, `dxgi.lib` e `user32.lib` e compila
+  também `native/src/gpu_priority.cc` (mesmo código da prioridade do addon), tudo dentro do
+  `conditions` de `OS=='win'`. Continua sem warnings no MSVC 14.44.
+- P1.3 (01/12/2026): C++/WinRT direto dos headers do SDK (`winrt/`, sem NuGet nem `cppwinrt.exe`),
+  ligando `windowsapp.lib`. As APIs só do SDK 26100 (`MinUpdateInterval`) e do 22000
+  (`IsBorderRequired`) ficam atrás de `WDK_NTDDI_VERSION`, para o runner do CI compilar com SDK mais antigo.
+- P1.5 (02/12/2026): Media Foundation liga `mfplat.lib`, `mfuuid.lib` e `ole32.lib`; os GUIDs do
+  `codecapi.h` saem do `__uuidof` do MSVC, sem `strmiids.lib`. Continua sem warnings.
+
 ## Ligações
 [[D-03-processo-auxiliar-golive-media|D-03]] · [[D-04-so-apis-do-windows|D-04]] · [[2026-11-25-pipeline-nativo|Plano do pipeline nativo]] (P1.1)
