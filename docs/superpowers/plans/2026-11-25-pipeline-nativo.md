@@ -9,7 +9,13 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. **02/12/2026: P2.6 em código, falta o teste com 2 PCs.** O exe manda por UDP (sessões pelo stdin,
+2. **02/12/2026 (noite): 0.30.1 publicada.** A 1ª rodada com 2 PCs foi feita (Registro: o exe
+   ficou em 58–61 fps; a rede perdeu 6–16 % com os dois caminhos mandando vídeo juntos). A 0.30.1
+   suspende o vídeo WebRTC de quem já recebe o nativo, conserta o corte de taxa e limita a rajada do
+   encoder. **Próximo:** a 2ª rodada com 2 PCs na 0.30.1 (mesmo roteiro do P2.6, conferir as linhas
+   `[nativo] video WebRTC de #N: suspenso` e a perda nos relatórios); depois o P2.7 (opção na
+   interface e volta automática) junto com o P4.1 (exe no instalador).
+   **02/12/2026: P2.6 em código, falta o teste com 2 PCs.** O exe manda por UDP (sessões pelo stdin,
    `native/media/enviador.*`); a sinalização tem `nativo-oferta/resposta/fim`; o main sobe o exe e a
    porta (`src/main/videonativo/{gerente,ipc}.js`); o renderer oferece, aceita e troca o vídeo do tile
    (`src/renderer/videonativo-sala.js`). Ligado só com `GOLIVE_VIDEO_NATIVO=1` em quem transmite; o
