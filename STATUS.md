@@ -3,7 +3,13 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
-## 02/12/2026 — pipeline nativo P2.6 (ligar na sala), falta testar com 2 PCs
+## 02/12/2026 — versão 0.30.0: pipeline nativo P2.6 (ligar na sala), falta testar com 2 PCs
+
+Lançada a 0.30.0 com tudo abaixo (P1.2 a P2.6) e o conserto do smoke de abertura, que deixava o job
+`empacotar` do CI vermelho desde o #103. O instalador ainda não leva o `golive-media.exe` (P4.1): pelo
+app instalado só funciona o lado de quem assiste; quem transmite no modo nativo roda pelo código
+(`npm start` com `GOLIVE_VIDEO_NATIVO=1`).
+
 
 O modo nativo está ligado ao app, mas só com `GOLIVE_VIDEO_NATIVO=1` em quem transmite. O exe manda
 o vídeo por UDP a cada espectador, combinado pela sinalização, e o tile de quem assiste troca para o
