@@ -10,6 +10,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true } = {}) {
   const tiles = new Map();
   const webrtc = new Map();
   const decs = [];
+  const coberturas = [];
   let n = 100;
   const api = {
     habilitado: async () => habilitado,
@@ -33,16 +34,18 @@ function montar({ habilitado = true, podeReceber = true, aceita = true } = {}) {
     streamWebrtc: (tileId) => webrtc.get(tileId) || null,
     mostrarNoTile: (tileId, stream) => tiles.set(tileId, stream),
     criarDecodificador: (op) => {
-      const dec = { op, track: { kind: 'video', nativa: true }, contadores: { entregues: 0 }, recebidos: [], fechado: false,
-        entregar(q) { this.recebidos.push(q); }, fechar() { this.fechado = true; } };
+      const dec = { op, track: { kind: 'video', nativa: true }, contadores: { entregues: 0, erros: 0, recebidos: 0 },
+        recebidos: [], fechado: false,
+        entregar(q) { this.recebidos.push(q); this.contadores.recebidos += 1; }, fechar() { this.fechado = true; } };
       decs.push(dec);
       return dec;
     },
     criarStream: (tracks) => ({ tracks, getAudioTracks: () => tracks.filter((t) => t.kind === 'audio') }),
     podeReceber: () => podeReceber,
+    aoCobertura: (peerId, cobre) => coberturas.push([peerId, cobre]),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
-  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso };
+  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas };
 }
 
 test('envio desligado: nada sobe e ninguem recebe oferta', async () => {
@@ -164,4 +167,50 @@ test('peer que sai encerra as sessoes com ele nos dois papeis, sem mensagem', as
   assert.equal(sinais.length, antes);
   assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio'), [['fimEnvio', 101, 'fim']]);
   assert.equal(decs[0].fechado, true);
+});
+
+test('cobertura: o nativo chegando suspende o WebRTC do espectador; qualquer fim religa', async () => {
+  const { sala, coberturas } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3'] });
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '2' });
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '9' }); // sessao nao e dele: ignora
+  assert.equal(sala.cobre('2'), true);
+  assert.deepEqual(coberturas, [['2', true]]);
+  // Fim pedido pelo espectador religa o WebRTC dele.
+  await sala.aoMensagem({ type: 'nativo-fim', from: '2', sessao: 101, motivo: 'falha' });
+  assert.equal(sala.cobre('2'), false);
+  assert.deepEqual(coberturas.at(-1), ['2', false]);
+  // Fim decidido no main (silencio) e queda do exe tambem.
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 102, peerId: '3' });
+  sala.aoEventoMain({ tipo: 'envio-fim', sessao: 102, peerId: '3', motivo: 'silencio' });
+  assert.deepEqual(coberturas.at(-1), ['3', false]);
+  await sala.ofertar('3');
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 103, peerId: '3' });
+  sala.aoEventoMain({ tipo: 'envio-caiu', codigo: 3, sessoes: [] });
+  assert.deepEqual(coberturas.at(-1), ['3', false]);
+});
+
+test('cobertura: parar o envio religa todos', async () => {
+  const { sala, coberturas } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '2' });
+  await sala.pararEnvio();
+  assert.deepEqual(coberturas, [['2', true], ['2', false]]);
+});
+
+test('recepcao: decoder errando seguido ou quadros sem imagem encerram com "falha" e avisam quem transmite', async () => {
+  const { sala, sinais, decs } = montar();
+  const porta = { postMessage() {}, start() {} };
+  sala.aoPorta(porta);
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
+  decs[0].contadores.erros = 3;
+  porta.onmessage({ data: { sessao: 7, quadro: 1, keyframe: true, dados: new Uint8Array(4) } });
+  assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '5', sessao: 7, motivo: 'falha' });
+  assert.equal(decs[0].fechado, true);
+
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 8, chave: 'K', fecN: 10, protocolo: 1 });
+  for (let q = 1; q < 120; q += 1) porta.onmessage({ data: { sessao: 8, quadro: q, keyframe: q === 1, dados: new Uint8Array(4) } });
+  assert.equal(decs[1].fechado, false); // 119 quadros: ainda espera
+  porta.onmessage({ data: { sessao: 8, quadro: 120, keyframe: false, dados: new Uint8Array(4) } });
+  assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '5', sessao: 8, motivo: 'falha' });
 });

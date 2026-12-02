@@ -525,6 +525,17 @@
     criarStream: (tracks) => new MediaStream(tracks),
     podeReceber: () => typeof window.VideoDecoder === 'function'
       && typeof window.MediaStreamTrackGenerator === 'function',
+    // O video nativo chegou (ou parou de chegar) a um espectador: suspende ou religa o video WebRTC
+    // dele, pelo mesmo caminho da pausa (0.30.1: os dois juntos dobravam a banda).
+    aoCobertura: (peerId, cobre) => {
+      const session = currentSession;
+      if (!session || !localStream) return;
+      const wanted = !cobre && !sharePaused;
+      if (session.mesh.setPeerDemand(peerId, 'screen', wanted, trackForKind('screen'))) {
+        reapplyAudienceQuality();
+        console.info(`[nativo] video WebRTC de #${peerId}: ${wanted ? 'religado' : 'suspenso'}`);
+      }
+    },
     log: (l) => console.log(l),
   });
   window.golive.nativo?.onEvento((e) => salaNativa.aoEventoMain(e));
@@ -4483,7 +4494,8 @@
         // So a NOSSA tela (kind 'screen' exato) -- nao os kinds compostos
         // 'screen@<origem>' que retransmitimos pra outro: pausar a propria
         // transmissao nao pode congelar o que a gente so repassa.
-        const wanted = Boolean(msg.watching) && !(sharePaused && msg.kind === 'screen');
+        const wanted = Boolean(msg.watching) && !(sharePaused && msg.kind === 'screen')
+          && !(msg.kind === 'screen' && salaNativa.cobre(msg.from)); // o nativo ja leva o video (0.30.1)
         // A lista de "quem esta assistindo" e da ORIGEM daquela tela -- mas
         // quem serve o espectador que acabou de mudar pode ser um RELAY, e
         // ai a contagem certa e a dele. Anunciar so no kind cru (o que se
@@ -5522,7 +5534,7 @@
     }
     const videoPaused = sourceswap.shouldPauseNewScreenSender({
       kind, sharePaused, hasLocalStream: Boolean(localStream),
-    });
+    }) || (kind === 'screen' && salaNativa.cobre(peerId)); // conexao refeita de quem ja recebe o nativo
     const offer = session.mesh.offerTo(peerId, stream, quality, kind, { videoPaused });
     return offer.finally(() => {
       if (kind !== 'screen') return;
@@ -5540,7 +5552,7 @@
     for (const peerId of session?.mesh.peers.keys() ?? []) {
       // `!paused` como demanda: religar entrega a track de volta pros
       // MESMOS senders que foram suspensos (ver setPeerDemand).
-      session.mesh.setPeerDemand(peerId, 'screen', !paused, track);
+      session.mesh.setPeerDemand(peerId, 'screen', !paused && !salaNativa.cobre(peerId), track);
     }
     reapplyAudienceQuality();
     if (session) {

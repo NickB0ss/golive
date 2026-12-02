@@ -110,7 +110,7 @@ class GerenteNativo {
     do sessao = crypto.randomInt(1, 0xffffffff); while (this.envio.has(sessao));
     const chave = crypto.randomBytes(C.TAM_CHAVE);
     const taxa = new ControleTaxa({ kbps: this.kbpsAtual, teto: this.kbpsTeto, log: this.log });
-    this.envio.set(sessao, { peerId: String(peerId), chave, taxa });
+    this.envio.set(sessao, { peerId: String(peerId), chave, taxa, entregando: false });
     return { sessao, chave: chave.toString('base64'), fecN: C.FEC_N_PADRAO, protocolo: C.VERSAO_PROTOCOLO };
   }
 
@@ -219,7 +219,18 @@ class GerenteNativo {
   _eventoDoExe(m) {
     const s = this.envio.get(m.sessao);
     if (m.evento === 'relatorio') {
-      if (s && s.taxa.relatorio(m) !== null) this._aplicarTaxa();
+      if (!s) return;
+      // O que o encoder produziu no ultimo segundo: com a tela parada, o kbps recebido e baixo porque
+      // saiu pouco, nao porque a rede estrangulou (taxa.js, 0.30.1).
+      const kbpsEnviado = this.ultimaMetrica && typeof this.ultimaMetrica.kbps_reais === 'number'
+        ? this.ultimaMetrica.kbps_reais : undefined;
+      if (s.taxa.relatorio(m, { kbpsEnviado }) !== null) this._aplicarTaxa();
+      // Primeiro RELATORIO com quadros completos: o video nativo chega ao espectador. O renderer
+      // suspende o video WebRTC dele (os dois juntos dobravam a banda, 1a rodada de 2 PCs).
+      if (!s.entregando && m.quadrosCompletos > 0) {
+        s.entregando = true;
+        this.aoEvento({ tipo: 'envio-entregando', sessao: m.sessao, peerId: s.peerId });
+      }
     } else if (m.evento === 'sessao-ativa') {
       this.log(`[nativo] sessao ${m.sessao} ativa (${s ? s.peerId : '?'})`);
     } else if (m.evento === 'sessao-fim') {

@@ -63,6 +63,10 @@ HRESULT DefinirBool(ICodecAPI* api, const GUID& chave, bool valor) {
   return api->SetValue(&chave, &v);
 }
 
+// Buffer de taxa (VBV) em bits: 250 ms do alvo. Limita quanto um quadro pesado (keyframe, cena
+// nova) passa do alvo antes do encoder compensar.
+UINT32 BufferDeTaxa(int kbps) { return static_cast<UINT32>(kbps) * 1000u / 4u; }
+
 [[maybe_unused]] double Percentil(std::vector<double> v, double p) {
   if (v.empty()) return -1;
   std::sort(v.begin(), v.end());
@@ -253,6 +257,10 @@ struct Codificador::Impl : public IMFAsyncCallback {
         {"AVEncCommonRateControlMode=CBR",
          DefinirUi4(codec.Get(), CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR)},
         {"AVEncCommonMeanBitRate", DefinirUi4(codec.Get(), CODECAPI_AVEncCommonMeanBitRate, kbps * 1000u)},
+        // Rajada curta: buffer de taxa de 250 ms e maximo no alvo. Sem isto o NVENC passava de 13 a
+        // 18 Mbps reais com alvo de 11-12 na 1a rodada de 2 PCs (02/12/2026), e a rede perdia.
+        {"AVEncCommonBufferSize", DefinirUi4(codec.Get(), CODECAPI_AVEncCommonBufferSize, BufferDeTaxa(kbps))},
+        {"AVEncCommonMaxBitRate", DefinirUi4(codec.Get(), CODECAPI_AVEncCommonMaxBitRate, kbps * 1000u)},
         {"AVLowLatencyMode", DefinirBool(codec.Get(), CODECAPI_AVLowLatencyMode, true)},
         // GOP longo (1 min): keyframe sai sob pedido, como no protocolo da Fase 2.
         {"AVEncMPVGOPSize", DefinirUi4(codec.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(fps) * 60u)},
@@ -517,6 +525,8 @@ bool Codificador::Codificar(ID3D11Texture2D* nv12, std::int64_t carimbo) {
     }
     if (s.kbpsPedido > 0) {
       DefinirUi4(s.codec.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(s.kbpsPedido) * 1000u);
+      DefinirUi4(s.codec.Get(), CODECAPI_AVEncCommonBufferSize, BufferDeTaxa(s.kbpsPedido));
+      DefinirUi4(s.codec.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(s.kbpsPedido) * 1000u);
       s.kbps = s.kbpsPedido;
       s.kbpsPedido = 0;
     }
