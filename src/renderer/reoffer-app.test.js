@@ -10,6 +10,12 @@ const { createMesh, parseKind, relayKindFor } = require('./mesh');
 const sourceswap = require('./sourceswap');
 const { createRelayRetry } = require('./stallwatch');
 const broadcastguards = require('./broadcastguards');
+// Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: as funcoes do app avisam a ela, mas estes
+// testes nao tratam do video nativo.
+const SALA_NATIVA_NULA = Object.freeze({
+  ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
+  encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
+});
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const start = source.indexOf('  async function reofferOne(');
 const end = source.indexOf('\n  function runLeafReoffer(', start);
@@ -29,7 +35,7 @@ function setup({ role = 'direct', hasOutbound = false, treeEnabled = true } = {}
   const track = { kind: 'video', readyState: 'live' };
   const stream = { getVideoTracks: () => [track] };
   const session = { mesh, sig: { isOpen: () => true } };
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA,
     currentSession: session, cfg: { network: { tree: treeEnabled } },
     localStream: stream, cameraStream: stream, KINDS: ['screen', 'camera'],
     parseKind, relayKindFor, broadcastguards,
@@ -271,7 +277,7 @@ function setupRelay({ framesDecoded = [10, 10, 10, 10], hasInbound = true } = {}
   const session = { mesh, sig: { isOpen: () => true, send: (m) => sent.push({ ...m }) } };
   const history = framesDecoded.map((n, i) => ({ at: agora - (framesDecoded.length - 1 - i) * 2000,
     sample: { framesDecoded: n } }));
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA,
     currentSession: session, cfg: { network: { tree: true } }, KINDS: ['screen', 'camera'],
     parseKind, relayKindFor, stallwatch: require('./stallwatch'), console: { warn() {}, info() {} },
     myRole: { screen: new Map([['O', { role: 'relay', filhosIds: ['folha'], relayed: new Set() }]]),

@@ -119,6 +119,42 @@ const CONNECTION_ID_RE = /^[1-9]\d{0,15}$/;
 const REOFFER_KINDS_RE = /^(screen|camera)(?:@([1-9]\d{0,15}))?$/;
 const SURFACE_RE = /^([1-9]\d{0,15}):(screen|camera)$/;
 const MAX_REOFFER_PER_SECOND = 2;
+// Video nativo (P2.6, spec 2026-11-25-protocolo-video-nativo.md secao 9.3): oferta, resposta e fim
+// de uma sessao UDP entre dois PCs. Teto proprio, somando os tres tipos.
+const MAX_NATIVO_PER_SECOND = 10;
+const NATIVO_CHAVE_RE = /^[A-Za-z0-9+/]{43}=$/; // base64 de 32 bytes
+const NATIVO_RECUSA = new Set(['sessao', 'protocolo', 'sem-decoder', 'desligado']);
+const NATIVO_FIM = new Set(['fim', 'falha', 'webrtc', 'limite', 'silencio', 'substituida']);
+
+/**
+ * Campos de uma mensagem nativo-* reconstruidos um a um (nada arbitrario viaja junto), ou null se
+ * algum estiver fora do formato. `to`, `from` e `endereco` ficam com quem chama.
+ */
+function parseNativo(msg) {
+  const inteiro = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+  if (!inteiro(msg.sessao, 1, 0xffffffff)) return null;
+  if (msg.type === 'nativo-oferta') {
+    if (msg.kind !== 'screen') return null;
+    if (typeof msg.origem !== 'string' || !CONNECTION_ID_RE.test(msg.origem)) return null;
+    if (typeof msg.chave !== 'string' || !NATIVO_CHAVE_RE.test(msg.chave)) return null;
+    if (!inteiro(msg.protocolo, 1, 255) || !inteiro(msg.fecN, 0, 32)) return null;
+    return { kind: 'screen', origem: msg.origem, sessao: msg.sessao, chave: msg.chave, protocolo: msg.protocolo,
+      fecN: msg.fecN };
+  }
+  if (msg.type === 'nativo-resposta') {
+    if (msg.aceita === true) {
+      if (!inteiro(msg.porta, 1, 65535)) return null;
+      return { sessao: msg.sessao, aceita: true, porta: msg.porta };
+    }
+    if (msg.aceita !== false || !NATIVO_RECUSA.has(msg.motivo)) return null;
+    return { sessao: msg.sessao, aceita: false, motivo: msg.motivo };
+  }
+  if (msg.type === 'nativo-fim') {
+    if (!NATIVO_FIM.has(msg.motivo)) return null;
+    return { sessao: msg.sessao, motivo: msg.motivo };
+  }
+  return null;
+}
 
 function parseReofferKind(kind) {
   if (typeof kind !== 'string') return null;
@@ -738,6 +774,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
     const laserLimiters = new Map(); // peerId -> limiter, 30 msg/s
     const reactionLimiters = new Map(); // peerId -> limiter, rajada 5, 1 / 300ms
     const reofferLimiters = new Map(); // peerId -> limiter, 2 reofertas/s
+    const nativoLimiters = new Map(); // peerId -> limiter, 10 nativo-* /s
     const annotateSyncLimiters = new Map(); // peerId -> limiter, snapshots sao caros
     const pinFailures = createPinFailureLimiter();
     // 'watchers' e reenviado pra sala inteira com os avatares (data URL de
@@ -1468,6 +1505,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
       laserLimiters.delete(peerId);
       reactionLimiters.delete(peerId);
       reofferLimiters.delete(peerId);
+      nativoLimiters.delete(peerId);
       watchersLimiters.delete(peerId);
       mesaLimiters.delete(peerId);
       log(`- ${logName(me.name)} (#${peerId}) saiu da sala ${logName(me.room)} (${why})`);
@@ -1746,6 +1784,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
                 laserLimiters.delete(resumedId);
                 reactionLimiters.delete(resumedId);
                 reofferLimiters.delete(resumedId);
+                nativoLimiters.delete(resumedId);
                 watchersLimiters.delete(resumedId);
                 mesaLimiters.delete(resumedId);
                 // O que foi para o socket morto se perdeu (seq com buraco).
@@ -1942,6 +1981,41 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
               reofferLimiters.set(peerId, limiter);
               if (!limiter.hit(Date.now())) return;
               send(target.ws, { type: 'reoffer', to: msg.to, kind: parsedKind.kind, from: peerId });
+              break;
+            }
+
+            case 'nativo-oferta':
+            case 'nativo-resposta':
+            case 'nativo-fim': {
+              // Video nativo (P2.6, spec 9.3). A chave da sessao passa por aqui: nunca vai ao log.
+              if (typeof msg.to !== 'string' || !CONNECTION_ID_RE.test(msg.to)) return;
+              const me = peers.get(peerId);
+              const target = peers.get(msg.to);
+              if (!me || !target || me.room !== target.room) return;
+              const campos = parseNativo(msg);
+              if (!campos) return;
+              if (campos.origem) {
+                const origem = peers.get(campos.origem);
+                if (!origem || origem.room !== me.room) return;
+              }
+              const limiter = nativoLimiters.get(peerId)
+                || createRateLimiter({ limit: MAX_NATIVO_PER_SECOND, windowMs: 1000 });
+              nativoLimiters.set(peerId, limiter);
+              if (!limiter.hit(Date.now())) return;
+              const saida = { type: msg.type, to: msg.to, ...campos, from: peerId };
+              if (msg.type === 'nativo-resposta' && campos.aceita) {
+                // Para onde o emissor manda o UDP: o endereco de quem respondeu, como o servidor o ve.
+                // Quem responde do proprio PC do servidor (o host, em 127.0.0.1) e alcancado pelo
+                // endereco local por onde o EMISSOR chegou ao servidor.
+                let endereco = normalizeAddress(me.address);
+                if (!endereco || isLoopback(endereco)) {
+                  const local = normalizeAddress(target.ws?._socket?.localAddress);
+                  if (local) endereco = local;
+                }
+                if (!endereco) return;
+                saida.endereco = endereco;
+              }
+              send(target.ws, saida);
               break;
             }
 

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>golive: receptor de bancada</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 13px monospace; }
+  video { width: 100%; height: calc(100% - 40px); object-fit: contain; display: block; background: #000; }
+  pre { margin: 0; padding: 4px 8px; height: 32px; overflow: hidden; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<video id="video" autoplay muted playsinline></video>
+<pre id="estado">esperando a porta...</pre>
+<script src="../../src/renderer/videonativo.js"></script>
+<script>
+  'use strict';
+  // Bancada do P2.5: quadros do main -> DecodificadorNativo -> track -> <video>. A cada segundo,
+  // devolve ao main quantos quadros o <video> exibiu (requestVideoFrameCallback) e os contadores.
+  const video = document.getElementById('video');
+  const estado = document.getElementById('estado');
+  window.addEventListener('message', (ev) => {
+    if (ev.data !== 'videonativo:porta' || !ev.ports.length) return;
+    const porta = ev.ports[0];
+    const dec = new window.GoLive.videonativo.DecodificadorNativo({
+      aoPedirKeyframe: (motivo) => porta.postMessage({ tipo: 'pedirKeyframe', motivo }),
+    });
+    video.srcObject = new MediaStream([dec.track]);
+    porta.onmessage = (e) => dec.entregar(e.data);
+    porta.start();
+
+    let exibidos = 0;
+    const contar = () => {
+      exibidos += 1;
+      video.requestVideoFrameCallback(contar);
+    };
+    video.requestVideoFrameCallback(contar);
+
+    let anterior = { ...dec.contadores };
+    setInterval(() => {
+      const c = { ...dec.contadores };
+      const metricas = {
+        exibidos,
+        decodificados: c.decodificados - anterior.decodificados,
+        recebidos: c.recebidos - anterior.recebidos,
+        tamanho: `${video.videoWidth}x${video.videoHeight}`,
+        codec: dec.codec,
+        estado: dec.estado,
+        contadores: c,
+      };
+      anterior = c;
+      exibidos = 0;
+      estado.textContent = `${metricas.tamanho} ${metricas.codec || ''} exibidos=${metricas.exibidos}/s `
+        + `decodificados=${metricas.decodificados}/s erros=${c.erros} sem_ref=${c.sem_referencia} `
+        + `pedidos_keyframe=${c.pedidos_keyframe} descartados=${c.frames_descartados}`;
+      porta.postMessage({ tipo: 'metricas', metricas });
+    }, 1000);
+  });
+</script>
+</body>
+</html>

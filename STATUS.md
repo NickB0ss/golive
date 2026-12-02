@@ -3,6 +3,60 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 02/12/2026 — pipeline nativo P2.6 (ligar na sala), falta testar com 2 PCs
+
+O modo nativo está ligado ao app, mas só com `GOLIVE_VIDEO_NATIVO=1` em quem transmite. O exe manda
+o vídeo por UDP a cada espectador, combinado pela sinalização, e o tile de quem assiste troca para o
+vídeo nativo quando ele chega; o WebRTC continua em paralelo, como reserva. Num PC só, o caminho
+inteiro passou na bancada. Falta o roteiro de 2 PCs do plano (P2.6) e depois o P2.7 (opção na
+interface e volta automática).
+
+## 02/12/2026 — pipeline nativo P2.5 (receptor)
+
+Quem assiste já sabe receber o vídeo nativo: a porta UDP no main remonta os pacotes e responde
+(NACK, keyframe, relatório), e o renderer decodifica na placa com WebCodecs. Na bancada, um 1080p60
+gravado pelo exe tocou a 60 fps sem descarte, e com 2% de perda simulada nenhum quadro se perdeu.
+Ainda não aparece no app: ligar na sala e no tile é o P2.6.
+
+## 01/12/2026 — Fase 1 do pipeline nativo encerrada
+
+O dono aceitou o portão com as duas rodadas curtas (D-14): a Fase 2 começa. Próximo passo: P2.5,
+o receptor que decodifica o H.264 nativo com WebCodecs e mostra no tile.
+
+## 01/12/2026 (noite) — primeira medição com jogo (P1.7, parcial)
+
+Com Dead by Daylight em 1080p, o `golive-media.exe` capturou a 60 fps e codificou a ~59, enquanto o
+app, no mesmo minuto e no mesmo jogo, capturava 33–37 fps. O portão da Fase 1 passou nas duas rodadas,
+mas elas tiveram ~1 min cada (o portão pede 5 min, 3 vezes, nos dois jogos). Falta ao menos uma rodada
+de 5 min seguidos antes de começar a Fase 2.
+
+## 02/12/2026 — pipeline nativo P1.6
+
+`node tools/media-nativo/rodar.js --rotulo <nome> --janela-titulo "<jogo>"` roda o exe por 5 min e
+grava o resumo (FPS por etapa, tempos, minutos abaixo de 55 fps e se passou no portão) em
+`lab-out/media-nativo/`. A Fase 1 agora só depende da medição com jogo (P1.7).
+
+## 02/12/2026 — pipeline nativo P1.5
+
+O `golive-media.exe` agora faz o caminho todo na GPU até o H.264: captura (WGC) → NV12 → encoder de
+hardware da placa (NVENC aqui), gravando num arquivo que o ffmpeg decodifica sem erro. Keyframe sob
+pedido e troca de taxa ao vivo funcionam. Encode a 60 fps com ~1–2 ms por quadro numa janela de
+teste. Próximo: P1.6 (resumo de rodada) e P1.7, a medição com jogo, que decide se vale a Fase 2.
+
+## 01/12/2026 — pipeline nativo P1.4
+
+O exe agora converte cada quadro capturado para NV12 (o formato do encoder de hardware) na própria
+GPU, com redução opcional de tamanho (`--altura 720`), cores BT.709 conferidas byte a byte. Próximo:
+P1.5, o encoder H.264. Ainda falta rodar a captura e a conversão com um jogo aberto.
+
+## 01/12/2026 — pipeline nativo P1.2 e P1.3
+
+O `golive-media.exe` agora cria o dispositivo D3D11 na GPU do monitor capturado, com prioridade de
+GPU alta (opção `--prioridade-gpu`), e captura janela ou monitor por WGC direto para texturas na
+GPU, respeitando o FPS pedido (60, 144...). Achado: o Windows limita o WGC a ~60 fps se ninguém
+pedir menos intervalo (P-11). Testado com uma janela animada; falta a rodada com jogo aberto.
+Próximo: P1.4, a conversão para NV12.
+
 ## 01/12/2026 — versão 0.29.0
 
 Lançada a 0.29.0 com as correções da auditoria de 25/11 e a prioridade de GPU como opção

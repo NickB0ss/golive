@@ -44,3 +44,7 @@ struct GpuPriorityResult {
 // diferente de 0, a classe de CPU (ex: ABOVE_NORMAL_PRIORITY_CLASS). Nunca
 // lanca excecao.
 GpuPriorityResult SetProcessGpuPriority(DWORD pid, int gpuClass, DWORD cpuClass);
+
+// Le a classe de GPU do proprio processo, sem mudar nada. -1 se a funcao
+// nao existir ou a leitura falhar.
+int GetOwnGpuPriority();

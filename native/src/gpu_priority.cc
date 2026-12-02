@@ -66,3 +66,10 @@ GpuPriorityResult SetProcessGpuPriority(DWORD pid, int gpuClass, DWORD cpuClass)
   if (!proprio) CloseHandle(processo);
   return r;
 }
+
+int GetOwnGpuPriority() {
+  const D3dkmt& f = Funcoes();
+  if (!f.get) return -1;
+  int lida = -1;
+  return f.get(GetCurrentProcess(), &lida) == 0 ? lida : -1;
+}

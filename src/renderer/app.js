@@ -505,6 +505,33 @@
   // caminho velho apagaria o tile que o caminho novo acabou de preencher, e
   // nada mais o traria de volta.
   const tileSource = new Map(); // tileId -> `${peerId}|${kind}`
+  // Video nativo (P2.6, videonativo-sala.js): o stream WebRTC de cada tile remoto e os argumentos do
+  // ultimo showTile, para a sala nativa trocar so a track de video e devolver o tile ao WebRTC no fim.
+  const webrtcDoTile = new Map(); // tileId -> MediaStream do WebRTC
+  const argsDoTile = new Map(); // tileId -> {displayName, opts}
+  const salaNativa = window.GoLive.videonativoSala.criarSalaNativa({
+    api: window.golive.nativo,
+    enviarSinal: (m) => {
+      if (currentSession?.sig?.isOpen()) currentSession.sig.send(m);
+    },
+    meuId: () => myId,
+    tileIdFor: (peerId, kind) => tileIdFor(peerId, kind),
+    streamWebrtc: (tileId) => webrtcDoTile.get(tileId) || null,
+    mostrarNoTile: (tileId, stream) => {
+      const a = argsDoTile.get(tileId);
+      if (a) ui.grid.showTile(tileId, a.displayName, stream, a.opts);
+    },
+    criarDecodificador: (op) => new window.GoLive.videonativo.DecodificadorNativo(op),
+    criarStream: (tracks) => new MediaStream(tracks),
+    podeReceber: () => typeof window.VideoDecoder === 'function'
+      && typeof window.MediaStreamTrackGenerator === 'function',
+    log: (l) => console.log(l),
+  });
+  window.golive.nativo?.onEvento((e) => salaNativa.aoEventoMain(e));
+  // A porta dos quadros vem do preload por postMessage (nao atravessa o contextBridge).
+  window.addEventListener('message', (ev) => {
+    if (ev.data === 'golive:nativo-porta' && ev.ports && ev.ports.length) salaNativa.aoPorta(ev.ports[0]);
+  });
 
   function connKeyOf(peerId, kind) {
     return `${peerId}|${kind}`;
@@ -512,6 +539,8 @@
 
   function dropTile(tileId) {
     tileSource.delete(tileId);
+    webrtcDoTile.delete(tileId);
+    argsDoTile.delete(tileId);
     ui.grid.removeTile(tileId);
   }
 
@@ -1944,6 +1973,7 @@
   // Derruba as conexoes P2P e o estado de tiles dos peers dessa sessao. A
   // captura local NAO e tocada aqui.
   function teardownPeers(session) {
+    salaNativa.encerrarRecepcoes();
     if (session?.mesh) {
       for (const peerId of Array.from(session.mesh.peers.keys())) {
         session.mesh.removePeer(peerId);
@@ -2652,10 +2682,11 @@
         const displayName = owner?.name || (sourceId ? `#${ownerId}` : peerName);
         const tileId = tileIdFor(ownerId, baseKind);
         tileSource.set(tileId, connKeyOf(peerId, kind));
-        ui.grid.showTile(tileId, displayName, stream, {
-          avatar: owner?.avatar || null,
-          kind: baseKind,
-        });
+        const opts = { avatar: owner?.avatar || null, kind: baseKind };
+        webrtcDoTile.set(tileId, stream);
+        argsDoTile.set(tileId, { displayName, opts });
+        // Com sessao nativa ativa neste tile, o video segue o nativo e so o audio vem daqui (P2.6).
+        ui.grid.showTile(tileId, displayName, salaNativa.streamParaTile(tileId, stream), opts);
         // Camera tambem tem portao de "assistir": se o usuario ja optou sair
         // desta camera, o tile nasce com o cartao em vez do video, e o
         // view-state que sai daqui avisa quem transmite pra soltar o encoder.
@@ -4006,6 +4037,7 @@
           if (conn.startsWith(`${msg.id}|`)) dropTile(tileId);
         }
         mesh.removePeer(msg.id);
+        salaNativa.peerSaiu(msg.id);
         for (const k of rxHealthByPeer.keys()) if (k.startsWith(msg.id + ':')) rxHealthByPeer.delete(k);
         for (const k of peerQuality.keys()) if (k.startsWith(msg.id + ':')) peerQuality.delete(k);
         ui.annotations.setSurface(msg.id, { allowed: false });
@@ -4488,6 +4520,12 @@
       // Um espectador cuja tela assistida nunca mostrou quadro pede pra
       // refazer SO aquela conexao -- o "sair e entrar" automatico e
       // localizado (hotfix 2026-09-12, ver stallwatch.js).
+      // Video nativo (P2.6): oferta, resposta e fim de uma sessao UDP (spec do protocolo, 9.3).
+      case 'nativo-oferta':
+      case 'nativo-resposta':
+      case 'nativo-fim':
+        salaNativa.aoMensagem(msg).catch((err) => console.warn('[nativo] mensagem falhou:', err));
+        break;
       case 'reoffer': {
         if (!isKnownReofferKind(session, msg.kind)) break;
         const chave = `${msg.from}|${msg.kind}`;
@@ -5010,6 +5048,12 @@
       recomputeTree('screen');
       showShareControls();
       controlsShown = true;
+      // Video nativo (P2.6): com GOLIVE_VIDEO_NATIVO=1, o golive-media transmite a mesma fonte por UDP
+      // em paralelo ao WebRTC; quem assiste troca o video do tile quando o nativo chega (P2.7: troca
+      // automatica e opcao na interface).
+      salaNativa.iniciarEnvio({ sourceId, fps: quality.fps, kbps: Math.round(quality.bitrate / 1000),
+        altura: quality.height, peers: [...session.mesh.peers.keys()].map(String) })
+        .catch((err) => console.warn('[nativo] envio falhou:', err));
     } catch (err) {
       if (localStream !== stream) discardPendingCapture(stream);
       showToast(t('erro.capturarTela', { erro: err.message }));
@@ -5195,6 +5239,15 @@
       stopAnnotOverlay();
       ui.annotations.clearSurface('me');
       currentSourceId = newSourceId;
+      if (salaNativa.enviando) {
+        // O exe captura a fonte por conta propria: troca de fonte e sobe de novo, com oferta nova.
+        const q = qualityFor('screen');
+        const peers = [...(currentSession?.mesh.peers.keys() ?? [])].map(String);
+        salaNativa.pararEnvio()
+          .then(() => salaNativa.iniciarEnvio({ sourceId: newSourceId, fps: q.fps, kbps: Math.round(q.bitrate / 1000),
+            altura: q.height, peers }))
+          .catch((err) => console.warn('[nativo] troca de fonte falhou:', err));
+      }
       if (plan.overlayShouldReopen) {
         await startAnnotOverlay();
       } else if (!plan.fromIsWindow && plan.toIsWindow) {
@@ -5220,6 +5273,7 @@
   }
 
   function stopShare() {
+    salaNativa.pararEnvio().catch((err) => console.warn('[nativo] parar falhou:', err));
     shareEpoch += 1;
     swapEpoch += 1;
     captureQuality.reset();
@@ -5460,6 +5514,8 @@
     const key = JSON.stringify([peerId, kind]);
     const plan = { peerId, kind };
     if (kind === 'screen') {
+      // Espectador novo (ou reconectado) tambem recebe a oferta nativa; sem envio nativo, nada.
+      salaNativa.ofertar(peerId).catch((err) => console.warn('[nativo] oferta falhou:', err));
       plannedScreenOffers.set(key, plan);
       quality = qualityForPeer(peerId, kind);
       reapplyAudienceQuality();
@@ -5478,6 +5534,7 @@
   function setSharePaused(paused) {
     if (!localStream || sharePaused === paused) return;
     sharePaused = paused;
+    salaNativa.pausar(paused);
     const track = localStream.getVideoTracks()[0] || null;
     const session = currentSession || orphanSession;
     for (const peerId of session?.mesh.peers.keys() ?? []) {

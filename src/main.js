@@ -8,7 +8,7 @@
  *      junto com o audio do sistema (loopback, so funciona no Windows).
  */
 
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, screen, shell, globalShortcut, powerMonitor, powerSaveBlocker, crashReporter, net, Menu } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, screen, shell, globalShortcut, powerMonitor, powerSaveBlocker, crashReporter, net, Menu, MessageChannelMain } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -232,6 +232,7 @@ app.on('second-instance', () => {
 const { createSignalingServer, normalizeRoomName } = require('../server/signaling-core');
 const { pickAddress } = require('./main/network');
 const { ensureFirewallRule } = require('./main/firewall');
+const { registrarVideoNativo } = require('./main/videonativo/ipc');
 const { findFreeServer } = require('./main/ports');
 const { comPrazo, PRAZO_ESGOTADO } = require('./main/prazo');
 const { removerMenuPadrao } = require('./main/menu');
@@ -667,6 +668,8 @@ function createWindow() {
         roomActive = false;
         updatePolicy.setRoomActive(false);
       }],
+      // P2.6: o exe de envio e a porta UDP sao da pagina que os pediu.
+      ['video-nativo', () => videoNativo.encerrar()],
     ],
   });
   let primeiraCargaTerminou = false;
@@ -1129,6 +1132,8 @@ ipcMain.on('i18n:splash', (event) => {
 
 app.on('will-quit', () => {
   logEncerramento('will-quit');
+  // Best-effort: o exe recebe `parar` (TCHAU aos espectadores); se o app sair antes, ele sai por EOF.
+  videoNativo.encerrar().catch(() => {});
   globalShortcut.unregisterAll();
   if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
   destroyOverlayWindow();
@@ -1248,6 +1253,18 @@ ipcMain.handle('sources:select', (_event, { id, audioMode: mode }) => {
   selectedDisplayId = sourceDisplays.get(id) || null;
   audioMode = mode === 'system' ? 'system' : 'none';
   return true;
+});
+
+// Video nativo (P2.6): IPC, canal dos quadros, exe de envio e porta UDP de recepcao.
+const videoNativo = registrarVideoNativo({
+  ipcMain,
+  MessageChannelMain,
+  screen,
+  getWin: () => win,
+  sourceDisplays: () => sourceDisplays,
+  log: (l) => logger.log(l),
+  ensureFirewallRule,
+  raizApp: path.join(__dirname, '..'),
 });
 
 ipcMain.handle('room:host', async (_event, {
