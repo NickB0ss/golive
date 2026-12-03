@@ -382,6 +382,8 @@
     'ui.diag.numerosAjuda': 'Numbers for each source, sending and receiving. Updates itself while open.',
     'ui.diag.prioridadeGpu': 'GPU priority while streaming',
     'ui.diag.prioridadeGpuAjuda': 'Gives your stream priority when a game is using the graphics card. Helps the picture a little, and the game may lose about 10 FPS.',
+    'ui.diag.videoNativo': 'Native video (experimental)',
+    'ui.diag.videoNativoAjuda': 'Sends and receives the screen through a lighter path of its own, with more frames per second in games. Turn it off if the picture freezes or goes black. The first time, Windows asks for network permission.',
     'ui.diag.enviarAjuda': 'Send it to whoever is investigating a problem.',
     'ui.diag.abrirLogs': 'Open logs folder',
     'ui.tema.este': 'this one',

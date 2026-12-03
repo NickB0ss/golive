@@ -24,6 +24,7 @@ links usam o nome do arquivo, então funcionam em qualquer pasta do vault.
 | [[D-10-recepcao-udp-no-main\|D-10]] | Recepção UDP no processo main, entrega ao renderer por MessagePort | 2 | validada na bancada (P2.5), com cópia |
 | [[D-11-como-compilar-o-golive-media\|D-11]] | golive-media como segundo target do binding.gyp | 1 | validada (MSVC 14.44, 01/12) |
 | [[D-14-portao-da-fase-1-aceito\|D-14]] | Portão da Fase 1 aceito com 2 rodadas de ~1 min (60 × 33–37 fps) | 1-2 | aceita (dono, 01/12/2026) |
+| [[D-15-nativo-ligado-por-padrao\|D-15]] | Vídeo nativo ligado por padrão na 0.30.2, com opção nas Configurações | 2-4 | aceita (dono, 02/12/2026) |
 | [[D-13-formato-do-pacote-udp\|D-13]] | Formato do pacote UDP: big-endian, HMAC-SHA256/16 por par, sem cifra, FEC XOR | 2-3 | aceita, spec revisada; implementada no P2.2 e P2.3 (JS) |
 
 ## Problemas encontrados

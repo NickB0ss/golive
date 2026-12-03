@@ -3,6 +3,15 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 02/12/2026 — versão 0.30.2: vídeo nativo ligado para todos
+
+O instalador agora leva o `golive-media.exe` e o modo nativo vem ligado: quem transmite manda o vídeo
+pelo exe (60 fps na 2ª rodada, contra 20–45 da captura do app) e quem assiste troca o tile para ele
+quando chega, com o WebRTC por baixo. Quem tiver problema desliga em Configurações → Diagnóstico →
+"Vídeo nativo (experimental)". Na primeira vez, o Windows de quem assiste pede permissão para a rede.
+Também conserta o corte de taxa no começo da sessão, que na 2ª rodada deixou a imagem em baixa
+qualidade por ~2 min (D-15 e Registro do plano).
+
 ## 02/12/2026 — versão 0.30.1: consertos da primeira rodada com 2 PCs
 
 Na primeira rodada real (este PC transmitindo pelo nativo, heitor assistindo), o exe ficou em 58–61 fps

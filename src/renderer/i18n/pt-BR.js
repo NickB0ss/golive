@@ -387,6 +387,8 @@
     'ui.diag.numerosAjuda': 'Números de cada fonte, enviando e recebendo. Atualiza sozinho enquanto está aberto.',
     'ui.diag.prioridadeGpu': 'Prioridade de GPU ao transmitir',
     'ui.diag.prioridadeGpuAjuda': 'Dá preferência à sua transmissão quando um jogo ocupa a placa de vídeo. Ajuda pouco na imagem e o jogo pode perder uns 10 FPS.',
+    'ui.diag.videoNativo': 'Vídeo nativo (experimental)',
+    'ui.diag.videoNativoAjuda': 'Transmite e recebe a tela por um caminho próprio, mais leve, com mais quadros por segundo em jogos. Desligue se a imagem travar ou ficar preta. Na primeira vez, o Windows pede permissão para a rede.',
     'ui.diag.enviarAjuda': 'Para mandar a quem for investigar um problema.',
     'ui.diag.abrirLogs': 'Abrir pasta de logs',
     'ui.tema.este': 'este',

@@ -3,8 +3,8 @@
  * Fica fora do main.js (que nao carrega no node:test); o Electron entra por injecao.
  *
  * Canais (preload.js expoe em `window.golive.nativo`):
- *   nativo:habilitado          -> o envio nativo esta ligado (GOLIVE_VIDEO_NATIVO=1, P2.6; a opcao
- *                                  no dialogo de compartilhar e o P2.7) e o exe existe
+ *   nativo:habilitado          -> o exe existe e GOLIVE_VIDEO_NATIVO nao e '0' (ligado por padrao desde
+ *                                  a 0.30.2; a opcao das Configuracoes fica no renderer)
  *   nativo:iniciar-envio       -> sobe o exe na fonte que esta sendo transmitida
  *   nativo:nova-sessao         -> sessao + chave para a nativo-oferta a um espectador
  *   nativo:resposta            -> a nativo-resposta que chegou
@@ -33,6 +33,11 @@ function caminhoDoExe(raizApp) {
   return path.join(raizApp, 'build', 'Release', 'golive-media.exe').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 }
 
+/** O envio nativo pode subir: o exe existe e a variavel nao o desliga ('0' desliga, para medir). */
+function nativoHabilitado(env, exePath, existe = fs.existsSync) {
+  return env.GOLIVE_VIDEO_NATIVO !== '0' && existe(exePath);
+}
+
 /** Saida do `golive-media --listar-monitores` (uma linha JSON). */
 function listarMonitoresCom(exePath, spawn = childProcess.spawn) {
   return new Promise((resolve) => {
@@ -58,7 +63,7 @@ function listarMonitoresCom(exePath, spawn = childProcess.spawn) {
 function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sourceDisplays, log, ensureFirewallRule,
   raizApp, env = process.env }) {
   const exePath = caminhoDoExe(raizApp);
-  const habilitado = () => env.GOLIVE_VIDEO_NATIVO === '1' && fs.existsSync(exePath);
+  const habilitado = () => nativoHabilitado(env, exePath);
   let canal = null; // {porta (port1), dono (webContents)}
 
   const enviarAoRenderer = (canalNome, dados) => {
@@ -145,4 +150,4 @@ function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sou
   };
 }
 
-module.exports = { registrarVideoNativo, caminhoDoExe, listarMonitoresCom };
+module.exports = { registrarVideoNativo, caminhoDoExe, listarMonitoresCom, nativoHabilitado };

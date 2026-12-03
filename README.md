@@ -379,6 +379,12 @@ Se for `CPU`, reduza a fluidez ou resolução no diálogo de compartilhar e
 confira a carga dos envios ativos. Se for `banda`, teste a rede e escolha um
 teto de resolução menor. A tela já usa H.264 e o bitrate acompanha o preset.
 
+**Imagem trava, fica preta ou some com o vídeo nativo** — desligue em
+Configurações → Diagnóstico → "Vídeo nativo (experimental)" (vale na próxima
+transmissão); o app volta a usar só o WebRTC. Na primeira vez que alguém
+assiste pelo nativo, o Windows pede permissão para a regra "GoLive UDP": sem
+ela o vídeo continua vindo, só que pelo caminho antigo.
+
 **Sem áudio** — confira o aviso de captura, o componente nativo e a versão do
 Windows. Janela usa seleção por processo quando suportada; monitor usa o
 sistema. Se você usa saída de áudio exclusiva (modo WASAPI exclusivo

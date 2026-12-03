@@ -9,7 +9,16 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. **02/12/2026 (noite): 0.30.1 publicada.** A 1ª rodada com 2 PCs foi feita (Registro: o exe
+2. **02/12/2026 (noite, depois): 0.30.2 — nativo ligado para todos ([[D-15-nativo-ligado-por-padrao|D-15]]).**
+   Na 2ª rodada o WebRTC de quem recebe o nativo foi suspenso como devia e a rede ficou limpa, mas um
+   corte por atraso 2 s depois de a sessão ligar levou a taxa ao piso (1500) e ela levou ~2 min para
+   voltar. `taxa.js` agora tem aquecimento de 3 s, o corte por atraso é só de 20 % e cada corte vai
+   ao log com os números. A 0.30.2 também leva o exe no instalador (P4.1), liga o nativo por padrão
+   (sem a variável; `GOLIVE_VIDEO_NATIVO=0` desliga) e põe a opção "Vídeo nativo (experimental)" nas
+   Configurações (Diagnóstico). **Próximo:** rodada com 2 PCs pelo instalador da 0.30.2, com o log
+   dos dois lados e o passo 6 do roteiro (pausa, troca de fonte, parar); depois o resto do P2.7 (aviso
+   no tile e volta sem quadros em 5 s).
+   **02/12/2026 (noite): 0.30.1 publicada.** A 1ª rodada com 2 PCs foi feita (Registro: o exe
    ficou em 58–61 fps; a rede perdeu 6–16 % com os dois caminhos mandando vídeo juntos). A 0.30.1
    suspende o vídeo WebRTC de quem já recebe o nativo, conserta o corte de taxa e limita a rajada do
    encoder. **Próximo:** a 2ª rodada com 2 PCs na 0.30.1 (mesmo roteiro do P2.6, conferir as linhas
@@ -421,7 +430,9 @@ Decisões: [[D-06-transporte-udp-proprio|D-06]], [[D-07-decode-webcodecs-no-rece
 ### P2.7 — Opção experimental e volta automática
 - **O que faz:** deixa a pessoa escolher e garante que nunca fica sem imagem.
 - **Passos:**
-  - [ ] No diálogo de compartilhar: "Modo nativo (experimental)", com texto nas três línguas.
+  - [x] Opção "Vídeo nativo (experimental)", com texto nas três línguas. (0.30.2: nas Configurações,
+        Diagnóstico, ligada por padrão e valendo para transmitir e assistir, e não no diálogo de
+        compartilhar; ver [[D-15-nativo-ligado-por-padrao|D-15]].)
   - [ ] Volta para WebRTC sozinho se: exe não subir, nenhum quadro chegar em 5 s, ou o
         exe morrer. Aviso discreto no tile e linha no log.
 - **Pronto quando:** matar o exe no meio da transmissão volta para WebRTC sem ninguém sair da sala.
@@ -475,15 +486,19 @@ Problema que resolve: [[P-03-arvore-recodifica-no-relay|P-03]].
 
 ## Fase 4 — Empacotar e virar padrão
 
-- [ ] **P4.1** `electron-builder`: incluir `golive-media.exe` em `files`/`asarUnpack`;
-      `scripts/check-release.js` reprova build sem ele.
+- [x] **P4.1** `electron-builder`: incluir `golive-media.exe` em `files`/`asarUnpack`;
+      `scripts/check-release.js` reprova build sem ele. (0.30.2: quem reprova é o `beforeBuild`
+      (`scripts/check-native-build.js`), e os jobs `empacotar` e `release` conferem o exe dentro do
+      `app.asar.unpacked`. Pacote local: o exe empacotado roda e o smoke do app empacotado passa.)
 - [ ] **P4.2** Antivírus: exe novo sem assinatura pode ser barrado; testar com o Defender e
       documentar. Avaliar assinatura de código.
 - [ ] **P4.3** Fallback de captura por Desktop Duplication para jogos em tela cheia exclusiva,
       se o WGC falhar neles.
 - [ ] **P4.4** Telemetria do caminho nativo na linha `[diag]` (mesmo formato das métricas atuais).
 - [ ] **P4.5** Uma semana de uso real com o modo nativo opt-in sem regressão → virar padrão,
-      com WebRTC como volta automática.
+      com WebRTC como volta automática. (02/12/2026: o dono ligou o nativo por padrão já na 0.30.2,
+      sem a semana opt-in; ver [[D-15-nativo-ligado-por-padrao|D-15]]. Fica a semana de uso como
+      verificação.)
 
 ---
 
@@ -514,6 +529,9 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-12-02 | P2.6 (código) | Exe envia por UDP (`enviador.*`, MSVC sem warnings). Bancada ao vivo num PC (`receptor-bancada.js --ao-vivo`): janela animada → captura → NVENC → UDP → `PortaVideo` → WebCodecs, 769 quadros em 15 s, exibidos mediana 60, 0 perda, 70 RELATORIOs voltando ao exe, TCHAU na saída. Sinalização (7 testes), gerente (10), firewall UDP (+1), sala do renderer (10); harnesses do `app.js` ganharam uma sala nativa nula. Smoke de abertura no código de dev: os scripts novos carregam; reprova só por `gpu:prioridade` sem handler no smoke, que vem do #103. `npm test` 2842/0 falhas. Falta o roteiro de 2 PCs | [[D-06-transporte-udp-proprio\|D-06]] |
 | 2026-12-02 | 0.30.1 | Consertos da 1ª rodada de 2 PCs: (1) quando o nativo já entrega a um espectador (primeiro RELATORIO com quadros completos, evento `envio-entregando`), o vídeo WebRTC dele fica suspenso pelo mesmo caminho da pausa (`setPeerDemand`), e volta em qualquer fim; quem assiste desiste do nativo com 3 erros de decoder ou 120 quadros sem imagem, para nunca ficar sem tela; (2) o corte da taxa só usa o kbps recebido como teto quando chegou menos de 80 % do que o encoder produziu (`kbps_reais` do exe); (3) encoder com buffer de taxa de 250 ms e taxa máxima no alvo (o MFT da NVIDIA aceitou; o efeito nas rajadas de cena nova falta medir na próxima rodada). `npm test` 2847/0 falhas; bancadas do H.264 e ao vivo passando | [[D-09-webrtc-continua-como-fallback\|D-09]] |
 | 2026-12-02 | P2.6 (2 PCs, 1ª rodada) | Este PC transmitindo por `npm start` com `GOLIVE_VIDEO_NATIVO=1` (monitor 0, 1080p, alvo 12 Mbps), heitor assistindo pela 0.30.0 instalada, LAN com RTT de 2 ms, ~4 min. Do lado de quem transmite: sessão ativa 13 s depois de ele entrar (provável UAC da regra "GoLive UDP" do lado dele); o exe ficou em 58–61 fps de captura e encode o tempo todo (um segundo em 27), encode p95 2,5–5,6 ms, enquanto a captura do Chromium da mesma tela, no mesmo minuto, ficou em 19–55. Rede: RELATORIOs com perda de 6–16 % várias vezes, 917 fragmentos reenviados, um `ERR_NO_BUFFER_SPACE` (-176) do WebRTC às 23:05:19 (enlace cheio: os dois caminhos mandavam vídeo ao mesmo tempo). Três problemas: (1) o corte da taxa usa 85 % do kbps recebido, que com tela parada é o que o encoder produziu e não a capacidade: caiu de 9600 para 1671 kbps e levou ~90 s para voltar a 6 Mbps; (2) o encoder passa do alvo (13–18 Mbps reais com alvo de 11–12); (3) o WebRTC continua mandando vídeo em paralelo, o que dobra a banda (P2.7). Falta o log de quem assistiu para ver o que chegou na tela | [[D-06-transporte-udp-proprio\|D-06]] |
+| 2026-12-02 | P2.6 (2 PCs, 2ª rodada) | 0.30.1 por `npm start` com `GOLIVE_VIDEO_NATIVO=1` (monitor 0, 1080p, alvo 12 Mbps), heitor assistindo, rota host/radmin com RTT de 2 ms, ~2,5 min com ele na sala. Sessão ativa 7 s depois de ele entrar; `video WebRTC de #2: suspenso` 0,2 s depois e o WebRTC para ele em 0 kbps até o fim (o conserto 1 da 0.30.1 funciona). Exe em 58–61 fps de captura e encode, p95 2,8–5,1 ms; a captura do Chromium da mesma tela em 20–45. Rede limpa: 19 fragmentos reenviados no total, nenhum corte por perda. Problema: 2 s depois de a sessão ligar, `taxa 12000 -> 1500 kbps (atraso)`, e a subida de 10 % a cada 5 s levou ~2 min para voltar a 12000. O encoder ainda passa do alvo em cena com movimento (15–18 Mbps com alvo de 12 antes da sessão; 3360 com alvo de 2197). Não testados: pausa, troca de fonte e parar (o app foi fechado direto). Falta o log de quem assistiu | [[D-06-transporte-udp-proprio\|D-06]] |
+| 2026-12-02 | P2.4 (conserto da 2ª rodada) | `taxa.js`: (1) aquecimento de 3 s desde o primeiro RELATORIO, em que o atraso subindo não corta (a perda corta); (2) o corte por atraso é sempre de 20 %, e o kbps recebido só vira teto quando há perda; (3) "estrangulou" compara o recebido em 1 s (os 5 últimos relatórios, pesados pelo intervalo) com o kbps do encoder em 1 s, e não mais um relatório de 200 ms; (4) cada corte vai ao log com perda, atraso, recebido em 1 s e no último relatório, e o kbps do encoder. Com o corte limitado a 20 %, a volta a 12000 leva ~15 s, então a subida mais rápida ficou de fora. A causa exata não está provada (os relatórios não iam ao log); a hipótese é o keyframe inicial com o WebRTC ainda mandando vídeo em paralelo. `npm test` 2851/0 falhas, simulação de queda de banda passando. Sai na 0.30.2 | [[D-06-transporte-udp-proprio\|D-06]] |
+| 2026-12-02 | 0.30.2 | Nativo ligado para todos ([[D-15-nativo-ligado-por-padrao\|D-15]]): exe no instalador (P4.1), envio sem a variável (`GOLIVE_VIDEO_NATIVO=0` desliga), opção "Vídeo nativo (experimental)" nas Configurações, ligada; desligada, não transmite pelo nativo e recusa ofertas. Mais o conserto do controle de taxa acima. `npm test` 2854/0 falhas; pacote local com o exe em `app.asar.unpacked` (roda `--listar-monitores`), smoke do app empacotado passando. Não testado com 2 PCs pelo instalador | [[D-15-nativo-ligado-por-padrao\|D-15]] |
 | 2026-12-02 | Versão 0.30.0 | Lançada com P1.2–P2.6 e o conserto do smoke (`gpu:prioridade` ignorado no boot). O instalador não leva o exe (P4.1): pelo app instalado só se assiste no modo nativo | [[D-14-portao-da-fase-1-aceito\|D-14]] |
 | 2026-12-01 | P0.3 | Decisão do dono: prioridade de GPU desligada por padrão, opção nas Configurações (Diagnóstico) nas três línguas; a variável de ambiente continua mandando para medir. 4 testes novos (troca de modo em tempo real e config) | [[D-01-prioridade-gpu-high\|D-01]] |
 | 2026-12-01 | P0.4 | Versão 0.29.0: correções da auditoria de 25/11, prioridade de GPU como opção (desligada), `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr). Roteiro de PCs reais das correções não foi rodado antes do lançamento | [[D-01-prioridade-gpu-high\|D-01]] |
