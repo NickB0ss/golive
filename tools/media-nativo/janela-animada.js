@@ -17,6 +17,8 @@
 //                        para caber na area de trabalho (acima da barra de tarefas)
 //   --tela-cheia         tela cheia no monitor principal: a captura sai no tamanho exato do
 //                        monitor (1920x1080 para a amostra 1080p do P2.5)
+//   --parar <s>          para de animar aos <s> segundos (tela parada, P2.7: o WGC deixa de
+//                        entregar quadro)
 
 const { app, BrowserWindow } = require('electron');
 
@@ -54,6 +56,7 @@ function pintarRuido() {
   ctx.putImageData(img, 0, 0);
 }
 function passo(t) {
+  if (window.parar) return;
   q += 1;
   if (ruido) pintarRuido();
   const w = innerWidth - 120, h = innerHeight - 120;
@@ -91,6 +94,8 @@ void app.whenReady().then(() => {
     process.stdout.write(`${JSON.stringify({ hwnd: hwnd.toString() })}\n`);
     const redimensionar = segundos('--redimensionar');
     const fechar = segundos('--fechar');
+    const parar = segundos('--parar');
+    if (parar) setTimeout(() => janela.webContents.executeJavaScript('window.parar = true'), parar * 1000);
     if (redimensionar) setTimeout(() => janela.setContentSize(1024, 700), redimensionar * 1000);
     if (fechar) setTimeout(() => app.quit(), fechar * 1000);
   });

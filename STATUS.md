@@ -3,6 +3,14 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 03/12/2026 — versão 0.30.3: o vídeo nativo volta sozinho quando falha
+
+Fecha o P2.7 em código: se o exe não sobe, se nenhum quadro chega em 5 s, se o decoder trava no meio
+ou se o exe cai, quem assiste volta ao WebRTC sem sair da sala e vê por alguns segundos "O vídeo nativo
+falhou; voltou ao vídeo padrão" no tile. Também conserta a tela parada: o exe recodifica a última imagem
+quando entra uma sessão nova, e quem entra com a tela parada já recebe a imagem pelo nativo. Falta a
+rodada com 2 PCs pelo instalador (roteiro do P2.6, passos 6 e 7).
+
 ## 02/12/2026 — versão 0.30.2: vídeo nativo ligado para todos
 
 O instalador agora leva o `golive-media.exe` e o modo nativo vem ligado: quem transmite manda o vídeo
