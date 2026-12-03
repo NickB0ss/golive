@@ -9,7 +9,22 @@ sem passar pelo renderer, pelo canvas nem pela cópia para a CPU do Chromium.
 ## Comece aqui (próxima sessão)
 
 1. Ler este arquivo inteiro e o índice de `docs/decisoes-e-problemas/`.
-2. **02/12/2026 (noite, depois): 0.30.2 — nativo ligado para todos ([[D-15-nativo-ligado-por-padrao|D-15]]).**
+2. **03/12/2026: 0.30.3 — P2.7 em código e tela parada.** Além da volta automática abaixo, o exe
+   recodifica a última imagem convertida quando há keyframe pedido e nenhum quadro novo do WGC
+   (sessão nova, perda, volta da pausa; `native/media/main.cc`): quem entra com a tela parada recebe a
+   imagem pelo nativo em vez de cair no WebRTC. **Próximo:** rodada com 2 PCs pelo instalador da
+   0.30.3: roteiro do P2.6 com os passos 6 (pausa, troca de fonte, parar) e 7 (matar o exe), log dos
+   dois lados, e de preferência a medição de áudio × vídeo do P2.8 na mesma rodada.
+   **03/12/2026: P2.7 em código (volta automática).** O que faltava da volta ao
+   WebRTC: (1) exe que não sobe (ENOENT/EACCES chegam sem `exit` e o envio ficava "no ar") agora faz
+   `iniciarEnvio` devolver `ok:false`; (2) a porta do main encerra com "falha" a sessão que passa 5 s
+   sem nenhum quadro desde a abertura (fora a pausa), mesmo com OLA chegando; (3) quem assiste desiste
+   do nativo com ~5 s de quadros chegando sem nenhum decodificado no meio da sessão; (4) tile que estava
+   no nativo e volta por falha (`falha`, `silencio`, `limite`) mostra por 8 s "O vídeo nativo falhou;
+   voltou ao vídeo padrão" no chip de saúde. A queda do exe no meio já voltava desde o P2.6.
+   A rodada com 2 PCs ganha o passo 7 do roteiro: matar o `golive-media.exe` no Gerenciador de
+   Tarefas no meio da transmissão (o "pronto quando" do P2.7).
+   **02/12/2026 (noite, depois): 0.30.2 — nativo ligado para todos ([[D-15-nativo-ligado-por-padrao|D-15]]).**
    Na 2ª rodada o WebRTC de quem recebe o nativo foi suspenso como devia e a rede ficou limpa, mas um
    corte por atraso 2 s depois de a sessão ligar levou a taxa ao piso (1500) e ela levou ~2 min para
    voltar. `taxa.js` agora tem aquecimento de 3 s, o corte por atraso é só de 20 % e cada corte vai
@@ -426,6 +441,10 @@ Decisões: [[D-06-transporte-udp-proprio|D-06]], [[D-07-decode-webcodecs-no-rece
      o UDP não passou (firewall de algum dos lados); o tile fica no WebRTC.
   6. Testar `Ctrl+Alt+P` (pausa e volta), trocar a fonte e parar de transmitir: o tile deve voltar ao
      WebRTC sem ficar preto.
+  7. (P2.7) No PC que transmite, matar o `golive-media.exe` no Gerenciador de Tarefas: em 1–2 s o
+     tile de quem assiste volta ao WebRTC com o aviso "O vídeo nativo falhou..." e ninguém sai da sala.
+     Logs: `[nativo] golive-media saiu com ... no meio da transmissao`, `video WebRTC de #N: religado`
+     de um lado e `[nativo] tile ... de volta ao WebRTC (falha)` do outro.
 
 ### P2.7 — Opção experimental e volta automática
 - **O que faz:** deixa a pessoa escolher e garante que nunca fica sem imagem.
@@ -433,8 +452,13 @@ Decisões: [[D-06-transporte-udp-proprio|D-06]], [[D-07-decode-webcodecs-no-rece
   - [x] Opção "Vídeo nativo (experimental)", com texto nas três línguas. (0.30.2: nas Configurações,
         Diagnóstico, ligada por padrão e valendo para transmitir e assistir, e não no diálogo de
         compartilhar; ver [[D-15-nativo-ligado-por-padrao|D-15]].)
-  - [ ] Volta para WebRTC sozinho se: exe não subir, nenhum quadro chegar em 5 s, ou o
-        exe morrer. Aviso discreto no tile e linha no log.
+  - [x] Volta para WebRTC sozinho se: exe não subir, nenhum quadro chegar em 5 s, ou o
+        exe morrer. Aviso discreto no tile e linha no log. (03/12: exe que não sobe em
+        `gerente.js`; 5 s sem quadro desde a abertura, fora a pausa, em `porta.js` (depois do
+        primeiro quadro não conta: o WGC não entrega quadro com a tela parada); ~5 s de quadros sem
+        decodificar no meio da sessão em `videonativo-sala.js`; aviso no chip de saúde do tile por 8 s
+        em `app.js`, só para volta por falha de um tile que estava no nativo.)
+  - [ ] Validar com 2 PCs: passo 7 do roteiro do P2.6 (matar o exe no meio).
 - **Pronto quando:** matar o exe no meio da transmissão volta para WebRTC sem ninguém sair da sala.
 
 ### P2.8 — Áudio
@@ -532,6 +556,8 @@ Uma linha por passo concluído: data, passo, resultado, link da nota.
 | 2026-12-02 | P2.6 (2 PCs, 2ª rodada) | 0.30.1 por `npm start` com `GOLIVE_VIDEO_NATIVO=1` (monitor 0, 1080p, alvo 12 Mbps), heitor assistindo, rota host/radmin com RTT de 2 ms, ~2,5 min com ele na sala. Sessão ativa 7 s depois de ele entrar; `video WebRTC de #2: suspenso` 0,2 s depois e o WebRTC para ele em 0 kbps até o fim (o conserto 1 da 0.30.1 funciona). Exe em 58–61 fps de captura e encode, p95 2,8–5,1 ms; a captura do Chromium da mesma tela em 20–45. Rede limpa: 19 fragmentos reenviados no total, nenhum corte por perda. Problema: 2 s depois de a sessão ligar, `taxa 12000 -> 1500 kbps (atraso)`, e a subida de 10 % a cada 5 s levou ~2 min para voltar a 12000. O encoder ainda passa do alvo em cena com movimento (15–18 Mbps com alvo de 12 antes da sessão; 3360 com alvo de 2197). Não testados: pausa, troca de fonte e parar (o app foi fechado direto). Falta o log de quem assistiu | [[D-06-transporte-udp-proprio\|D-06]] |
 | 2026-12-02 | P2.4 (conserto da 2ª rodada) | `taxa.js`: (1) aquecimento de 3 s desde o primeiro RELATORIO, em que o atraso subindo não corta (a perda corta); (2) o corte por atraso é sempre de 20 %, e o kbps recebido só vira teto quando há perda; (3) "estrangulou" compara o recebido em 1 s (os 5 últimos relatórios, pesados pelo intervalo) com o kbps do encoder em 1 s, e não mais um relatório de 200 ms; (4) cada corte vai ao log com perda, atraso, recebido em 1 s e no último relatório, e o kbps do encoder. Com o corte limitado a 20 %, a volta a 12000 leva ~15 s, então a subida mais rápida ficou de fora. A causa exata não está provada (os relatórios não iam ao log); a hipótese é o keyframe inicial com o WebRTC ainda mandando vídeo em paralelo. `npm test` 2851/0 falhas, simulação de queda de banda passando. Sai na 0.30.2 | [[D-06-transporte-udp-proprio\|D-06]] |
 | 2026-12-02 | 0.30.2 | Nativo ligado para todos ([[D-15-nativo-ligado-por-padrao\|D-15]]): exe no instalador (P4.1), envio sem a variável (`GOLIVE_VIDEO_NATIVO=0` desliga), opção "Vídeo nativo (experimental)" nas Configurações, ligada; desligada, não transmite pelo nativo e recusa ofertas. Mais o conserto do controle de taxa acima. `npm test` 2854/0 falhas; pacote local com o exe em `app.asar.unpacked` (roda `--listar-monitores`), smoke do app empacotado passando. Não testado com 2 PCs pelo instalador | [[D-15-nativo-ligado-por-padrao\|D-15]] |
+| 2026-12-03 | P2.7 (código) | Volta automática: exe que não sobe (spawn sem pid, `error` sem `exit`) devolve `ok:false` em vez de deixar o envio no ar; sessão sem nenhum quadro em 5 s desde a abertura (a pausa não conta) termina com TCHAU motivo 2 / "falha" na porta do main; quem assiste desiste com 300 quadros chegando sem nenhum decodificado no meio da sessão (conta quadros, não tempo, e usa decodificados e não entregues, para a janela escondida não contar como falha); aviso "O vídeo nativo falhou; voltou ao vídeo padrão" no chip de saúde do tile por 8 s, nas três línguas, só para fim por `falha`/`silencio`/`limite` de tile que estava no nativo. 7 testes novos; `npm test` 2860/0 falhas. Caso conhecido: espectador que entra com a tela parada não recebe keyframe (o exe só codifica quadro novo do WGC) e cai no WebRTC depois de 5 s, até a próxima transmissão. Não testado com 2 PCs | [[D-09-webrtc-continua-como-fallback\|D-09]] |
+| 2026-12-03 | 0.30.3 (tela parada) | O WGC só entrega quadro quando a imagem muda, e o keyframe pedido por uma sessão nova esperava o próximo quadro: com a tela parada, quem entrava não recebia nada e caía no WebRTC em 5 s. `main.cc`: se o `PegarQuadro` volta sem quadro (100 ms) e há keyframe pedido, recodifica `UltimaSaida()` do conversor como IDR (só depois de um `Codificar` aceito no tamanho atual do encoder; o pedido já vem limitado a 1 a cada 500 ms). Bancada nova: `receptor-bancada.js --ao-vivo --parada 3` (a janela para de animar aos 3 s e a sessão abre aos 5 s). Rodada com a janela de fato parada: no segundo em que a sessão abriu, captura 0 e encode 1 (keyframes 1 → 2), e o receptor decodificou 1 quadro; sem o conserto, nada chegaria. `npm test` 2860/0 falhas. Versão 0.30.3 com o P2.7 | [[D-09-webrtc-continua-como-fallback\|D-09]] |
 | 2026-12-02 | Versão 0.30.0 | Lançada com P1.2–P2.6 e o conserto do smoke (`gpu:prioridade` ignorado no boot). O instalador não leva o exe (P4.1): pelo app instalado só se assiste no modo nativo | [[D-14-portao-da-fase-1-aceito\|D-14]] |
 | 2026-12-01 | P0.3 | Decisão do dono: prioridade de GPU desligada por padrão, opção nas Configurações (Diagnóstico) nas três línguas; a variável de ambiente continua mandando para medir. 4 testes novos (troca de modo em tempo real e config) | [[D-01-prioridade-gpu-high\|D-01]] |
 | 2026-12-01 | P0.4 | Versão 0.29.0: correções da auditoria de 25/11, prioridade de GPU como opção (desligada), `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr). Roteiro de PCs reais das correções não foi rodado antes do lançamento | [[D-01-prioridade-gpu-high\|D-01]] |

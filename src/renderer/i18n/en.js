@@ -208,6 +208,7 @@
 'ui.palco.escolhaQuem': 'Choose someone to watch here or in the sources below.',
     'ui.palco.quandoTransmitir': 'Whoever goes live shows up in the room bar below. Click to watch.',
     'ui.tile.transmissaoPausada': 'Stream paused',
+    'ui.tile.nativoVoltou': 'Native video failed; back to standard video',
     'ui.tile.assistirPessoa': 'Watch {nome}',
     'ui.tile.transmitirTela': 'Share screen',
     'ui.tile.estaFonte': 'This source',

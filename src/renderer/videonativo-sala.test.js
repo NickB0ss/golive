@@ -11,6 +11,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado }
   const webrtc = new Map();
   const decs = [];
   const coberturas = [];
+  const avisos = [];
   let n = 100;
   const api = {
     habilitado: async () => habilitado,
@@ -34,7 +35,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado }
     streamWebrtc: (tileId) => webrtc.get(tileId) || null,
     mostrarNoTile: (tileId, stream) => tiles.set(tileId, stream),
     criarDecodificador: (op) => {
-      const dec = { op, track: { kind: 'video', nativa: true }, contadores: { entregues: 0, erros: 0, recebidos: 0 },
+      const dec = { op, track: { kind: 'video', nativa: true }, contadores: { entregues: 0, decodificados: 0, erros: 0, recebidos: 0 },
         recebidos: [], fechado: false,
         entregar(q) { this.recebidos.push(q); this.contadores.recebidos += 1; }, fechar() { this.fechado = true; } };
       decs.push(dec);
@@ -43,10 +44,11 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado }
     criarStream: (tracks) => ({ tracks, getAudioTracks: () => tracks.filter((t) => t.kind === 'audio') }),
     podeReceber: () => podeReceber,
     aoCobertura: (peerId, cobre) => coberturas.push([peerId, cobre]),
+    avisarNoTile: (tileId, motivo) => avisos.push([tileId, motivo]),
     ...(ligado === undefined ? {} : { ligado: () => ligado }),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
-  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas };
+  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas, avisos };
 }
 
 test('envio desligado: nada sobe e ninguem recebe oferta', async () => {
@@ -222,4 +224,61 @@ test('recepcao: decoder errando seguido ou quadros sem imagem encerram com "falh
   assert.equal(decs[1].fechado, false); // 119 quadros: ainda espera
   porta.onmessage({ data: { sessao: 8, quadro: 120, keyframe: false, dados: new Uint8Array(4) } });
   assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '5', sessao: 8, motivo: 'falha' });
+});
+
+/** Sessao 7 de '5' aceita e ja na tela (um quadro decodificado e entregue). */
+async function recepcaoAtiva(m) {
+  const porta = { postMessage() {}, start() {} };
+  m.sala.aoPorta(porta);
+  m.webrtc.set('5', m.streamFalso('rtc'));
+  await m.sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
+  m.decs[0].contadores.entregues = 1;
+  m.decs[0].contadores.decodificados = 1;
+  porta.onmessage({ data: { sessao: 7, quadro: 1, keyframe: true, dados: new Uint8Array(4) } });
+  assert.equal(m.tiles.get('5').tracks[0].nativa, true);
+  return porta;
+}
+
+test('P2.7: no meio da sessao, ~5 s de quadros sem nenhum decodificado volta ao WebRTC com aviso', async () => {
+  const m = montar();
+  const porta = await recepcaoAtiva(m);
+  const quadro = (q) => porta.onmessage({ data: { sessao: 7, quadro: q, keyframe: false, dados: new Uint8Array(4) } });
+  // Decoder andando: nada acontece, por mais quadros que cheguem.
+  for (let q = 2; q < 400; q += 1) {
+    m.decs[0].contadores.decodificados += 1;
+    quadro(q);
+  }
+  assert.equal(m.decs[0].fechado, false);
+  // Decoder parado (esperando keyframe que nao vem): 299 quadros ainda esperam, o 300o desiste.
+  for (let q = 400; q < 400 + 299; q += 1) quadro(q);
+  assert.equal(m.decs[0].fechado, false);
+  quadro(699);
+  assert.equal(m.decs[0].fechado, true);
+  assert.deepEqual(m.sinais.at(-1), { type: 'nativo-fim', to: '5', sessao: 7, motivo: 'falha' });
+  assert.equal(m.tiles.get('5').nome, 'rtc');
+  assert.deepEqual(m.avisos, [['5', 'falha']]);
+});
+
+test('P2.7: o aviso no tile e so para volta por falha de um tile que estava no nativo', async () => {
+  const m = montar();
+  await recepcaoAtiva(m);
+  await m.sala.aoMensagem({ type: 'nativo-fim', from: '5', sessao: 7, motivo: 'fim' });
+  assert.deepEqual(m.avisos, []); // fim normal (parou de transmitir): sem aviso
+
+  const m2 = montar();
+  await recepcaoAtiva(m2);
+  m2.sala.aoEventoMain({ tipo: 'recepcao-fim', sessao: 7, motivo: 'silencio' });
+  assert.deepEqual(m2.avisos, [['5', 'silencio']]);
+
+  // Quem transmite perdeu o exe: chega nativo-fim "falha".
+  const m3 = montar();
+  await recepcaoAtiva(m3);
+  await m3.sala.aoMensagem({ type: 'nativo-fim', from: '5', sessao: 7, motivo: 'falha' });
+  assert.deepEqual(m3.avisos, [['5', 'falha']]);
+
+  // Sessao que nunca chegou a tela: o tile nunca saiu do WebRTC, nada a avisar.
+  const m4 = montar();
+  await m4.sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
+  m4.sala.aoEventoMain({ tipo: 'recepcao-fim', sessao: 7, motivo: 'falha' });
+  assert.deepEqual(m4.avisos, []);
 });

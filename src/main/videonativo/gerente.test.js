@@ -8,6 +8,7 @@ const { GerenteNativo, destinoDe } = require('./gerente');
 /** Exe de mentira: stdout/stderr para o teste escrever, stdin que guarda os comandos. */
 function filhoFalso() {
   const f = new EventEmitter();
+  f.pid = 4242; // processo de verdade subiu (sem pid: o spawn falhou, P2.7)
   f.stdout = new PassThrough();
   f.stderr = new PassThrough();
   f.comandos = [];
@@ -156,6 +157,29 @@ test('exe que cai no meio avisa com as sessoes; parar de proposito nao avisa', a
   await g.iniciarEnvio({ sourceId: 'window:5:0' });
   await g.pararEnvio();
   assert.equal(eventos.length, 1);
+});
+
+test('P2.7: exe que nao sobe (spawn sem pid, erro depois e sem exit) nao deixa envio no ar', async () => {
+  const logs = [];
+  const { g, eventos } = montar({
+    spawn: () => {
+      const f = filhoFalso();
+      f.pid = undefined;
+      setImmediate(() => {
+        f.emit('error', Object.assign(new Error('spawn golive-media.exe ENOENT'), { code: 'ENOENT' }));
+        f.emit('close', -4058, null);
+      });
+      return f;
+    },
+    log: (l) => logs.push(l),
+  });
+  const r = await g.iniciarEnvio({ sourceId: 'window:5:0' });
+  assert.equal(r.ok, false);
+  assert.match(r.erro, /ENOENT/);
+  assert.equal(g.transmitindo, false);
+  assert.equal(g.novaSessaoEnvio('7'), null);
+  await tick();
+  assert.deepEqual(eventos, []);
 });
 
 test('aceitarOferta: protocolo diferente e recusado; aceita abre a porta e o firewall uma vez', async () => {

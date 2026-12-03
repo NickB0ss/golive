@@ -15,7 +15,11 @@
  *   - no primeiro quadro decodificado, o tile troca a track de VIDEO pela nativa; o audio segue o
  *     do WebRTC (D-08), que continua chegando e e reaplicado se a conexao WebRTC for refeita;
  *   - fim da sessao (qualquer lado): o tile volta ao stream WebRTC, que nunca parou (D-09).
- * O WebRTC nao e desligado aqui: a troca automatica e o P2.7.
+ * Volta automatica (P2.7): o tile nunca fica sem imagem. Quem assiste desiste do nativo com o
+ * decoder errando, com quadros chegando sem nenhum decodificado (~2 s antes da primeira imagem, ~5 s
+ * no meio da sessao) e, no main, com 5 s de silencio ou 5 s sem quadro desde a abertura (porta.js);
+ * quem transmite, com o exe que nao sobe ou cai (gerente.js). Tile que estava no nativo e volta por
+ * falha ganha um aviso discreto (`d.avisarNoTile`).
  * `d.ligado()` e a opcao "Video nativo" das Configuracoes (0.30.2, ligada por padrao): desligada, a
  * pessoa nao transmite pelo nativo e recusa as ofertas com "desligado" (fica so no WebRTC).
  *
@@ -28,12 +32,19 @@
   // ou ~2 s de quadros a 60 fps sem nenhum chegar a tela.
   const MAX_ERROS_DECODER = 3;
   const MAX_QUADROS_SEM_IMAGEM = 120;
+  // No meio da sessao (tile ja no nativo): ~5 s a 60 fps chegando sem nenhum quadro decodificado. Conta
+  // quadros e nao tempo: na pausa nada chega e nada conta. Decodificado e nao entregue: com a janela
+  // escondida o gerador recusa quadros, e isso nao e falha da rede.
+  const MAX_QUADROS_SEM_DECODIFICAR = 300;
+  // Fins que sao falha (e nao alguem parando): o tile que volta ao WebRTC por um deles ganha o aviso.
+  const MOTIVOS_FALHA = new Set(['falha', 'silencio', 'limite']);
 
   /**
    * @param {{api:object, enviarSinal:(m:object) => void, meuId:() => string,
    *   tileIdFor:(peerId:string, kind:string) => string, streamWebrtc:(tileId:string) => any,
    *   mostrarNoTile:(tileId:string, stream:any) => void, criarDecodificador:(op:object) => any,
-   *   criarStream:(tracks:any[]) => any, podeReceber:() => boolean, log?:(l:string) => void}} d
+   *   criarStream:(tracks:any[]) => any, podeReceber:() => boolean, log?:(l:string) => void,
+   *   avisarNoTile?:(tileId:string, motivo:string) => void}} d
    */
   function criarSalaNativa(d) {
     const logger = { log: d.log || (() => {}) };
@@ -42,6 +53,7 @@
     // Espectadores que ja recebem o video nativo: o app suspende o video WebRTC deles (0.30.1).
     const cobertos = new Set();
     const aoCobertura = d.aoCobertura || (() => {});
+    const avisarNoTile = d.avisarNoTile || (() => {});
     function cobrir(peerId, sim) {
       const id = String(peerId);
       if (sim === cobertos.has(id)) return;
@@ -140,7 +152,7 @@
         },
       });
       recepcao.set(sessao, { origem: String(msg.origem), de: String(msg.from), tileId: d.tileIdFor(String(msg.origem),
-        'screen'), dec, ativo: false, stream: null });
+        'screen'), dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0 });
       responder({ aceita: true, porta: r.porta });
     }
 
@@ -167,6 +179,7 @@
         const webrtc = d.streamWebrtc(e.tileId);
         if (webrtc) d.mostrarNoTile(e.tileId, webrtc);
         logger.log(`[nativo] tile ${e.tileId} de volta ao WebRTC (${motivo})`);
+        if (MOTIVOS_FALHA.has(motivo)) avisarNoTile(e.tileId, motivo);
       }
       if (contarAoMain) d.api.fimRecepcao(sessao, motivo);
       if (avisar) d.enviarSinal({ type: 'nativo-fim', to: e.de, sessao, motivo });
@@ -181,11 +194,18 @@
         if (!e) return;
         e.dec.entregar(q);
         if (!e.ativo && e.dec.contadores.entregues > 0) ativar(e);
-        // Nunca ficar sem imagem: decoder que erra em seguida, ou ~2 s de quadros sem nenhum na tela,
-        // encerra a sessao e quem transmite religa o video WebRTC deste espectador.
+        // Nunca ficar sem imagem: decoder que erra em seguida, ~2 s de quadros sem nenhum na tela, ou,
+        // ja no nativo, ~5 s de quadros sem nenhum decodificado, encerra a sessao e quem transmite
+        // religa o video WebRTC deste espectador.
         const c = e.dec.contadores;
-        if (c.erros >= MAX_ERROS_DECODER || (!e.ativo && c.recebidos >= MAX_QUADROS_SEM_IMAGEM)) {
-          logger.log(`[nativo] sessao ${q.sessao} sem imagem (erros=${c.erros}, recebidos=${c.recebidos}); volta ao WebRTC`);
+        if (c.decodificados > e.decodificados) {
+          e.decodificados = c.decodificados;
+          e.recebidosNoDecode = c.recebidos;
+        }
+        const travou = e.ativo && c.recebidos - e.recebidosNoDecode >= MAX_QUADROS_SEM_DECODIFICAR;
+        if (c.erros >= MAX_ERROS_DECODER || (!e.ativo && c.recebidos >= MAX_QUADROS_SEM_IMAGEM) || travou) {
+          const conta = `erros=${c.erros}, recebidos=${c.recebidos}, decodificados=${c.decodificados}`;
+          logger.log(`[nativo] sessao ${q.sessao} sem imagem (${conta}); volta ao WebRTC`);
           encerrarRecepcao(q.sessao, 'falha', { avisar: true });
         }
       };
@@ -289,7 +309,7 @@
     };
   }
 
-  const api = { criarSalaNativa, MAX_ERROS_DECODER, MAX_QUADROS_SEM_IMAGEM };
+  const api = { criarSalaNativa, MAX_ERROS_DECODER, MAX_QUADROS_SEM_IMAGEM, MAX_QUADROS_SEM_DECODIFICAR };
   root.GoLive = root.GoLive || {};
   root.GoLive.videonativoSala = api;
   if (typeof module !== 'undefined') module.exports = api;

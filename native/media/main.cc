@@ -183,13 +183,31 @@ int main(int argc, char** argv) {
     bool avisouConversao = false, avisouEncoder = false;
     int kbpsAplicado = args.kbps;
     Captura::Quadro q;
+    const auto carimboAgora = [&t0] {
+      return std::chrono::duration_cast<std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>>(
+                 std::chrono::steady_clock::now() - t0)
+          .count();
+    };
+    bool temSaida = false;  // ja houve Converter + Codificar: UltimaSaida e o tamanho do encoder valem
     while (!pipelineParar) {
-      if (!captura.PegarQuadro(seq, 100, &q)) continue;
+      if (!captura.PegarQuadro(seq, 100, &q)) {
+        // Tela parada (P2.7): o WGC so entrega quadro quando a imagem muda. Keyframe pedido sem quadro
+        // novo (sessao nova, perda, volta da pausa) recodifica a ultima imagem convertida; sem isso, quem
+        // entra com a tela parada nao recebe nada e cai no WebRTC em 5 s. O pedido ja vem limitado a um
+        // a cada 500 ms (enviador.cc), entao a tela parada custa no maximo 2 quadros por segundo.
+        if (temSaida && controle.keyframePedido.load() && codificador.AceitaEntrada()) {
+          controle.keyframePedido.store(false);
+          codificador.PedirKeyframe();
+          codificador.Codificar(conversor.UltimaSaida(), carimboAgora());
+        }
+        continue;
+      }
       seq = q.seq;
       int sl = 0, sa = 0;
       TamanhoDeSaida(q.largura, q.altura, args.altura, &sl, &sa);
       std::string erroEnc;
       if (!codificador.Preparar(sl, sa, &erroEnc)) {
+        temSaida = false;  // encoder sem o tamanho da ultima saida: nada a recodificar
         if (!avisouEncoder && !erroEnc.empty()) {
           std::fprintf(stderr, "golive-media: aviso: encoder %dx%d: %s\n", sl, sa, erroEnc.c_str());
           avisouEncoder = true;
@@ -201,13 +219,14 @@ int main(int argc, char** argv) {
           kbpsAplicado = k;
         }
         if (conversor.Converter(q.textura.Get(), q.largura, q.altura)) {
-          const auto carimbo = std::chrono::duration_cast<std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>>(
-                                   std::chrono::steady_clock::now() - t0)
-                                   .count();
-          codificador.Codificar(conversor.UltimaSaida(), carimbo);
-        } else if (!avisouConversao) {
-          std::fprintf(stderr, "golive-media: aviso: a conversao NV12 falhou (%dx%d)\n", q.largura, q.altura);
-          avisouConversao = true;
+          // So depois de um Codificar aceito a ultima saida tem o tamanho do encoder atual.
+          temSaida = codificador.Codificar(conversor.UltimaSaida(), carimboAgora());
+        } else {
+          temSaida = false;  // o encoder pode ja ter o tamanho novo, e a ultima saida e do velho
+          if (!avisouConversao) {
+            std::fprintf(stderr, "golive-media: aviso: a conversao NV12 falhou (%dx%d)\n", q.largura, q.altura);
+            avisouConversao = true;
+          }
         }
       }
       q.textura.Reset();

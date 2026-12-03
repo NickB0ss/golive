@@ -208,6 +208,7 @@
 'ui.palco.escolhaQuem': 'Elige a quién ver aquí o en las fuentes de abajo.',
     'ui.palco.quandoTransmitir': 'Quien transmita aparece en la barra de la sala, abajo. Haz clic para verlo.',
     'ui.tile.transmissaoPausada': 'Transmisión pausada',
+    'ui.tile.nativoVoltou': 'El video nativo falló; volvió al video estándar',
     'ui.tile.assistirPessoa': 'Ver a {nome}',
     'ui.tile.transmitirTela': 'Transmitir pantalla',
     'ui.tile.estaFonte': 'Esta fuente',
