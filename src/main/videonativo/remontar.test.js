@@ -80,12 +80,15 @@ test('duplicacao: cada pacote duas vezes (VIDEO e FEC) nao muda a saida e conta 
   c.dar(d.slice(5));
   assert.deepEqual(c.entregues(), [10, 11]);
   c.confere();
-  // k: os 2 primeiros VIDEO repetidos sao duplicados; a copia do ultimo e o FEC (2x) ja chegam com o
-  // quadro entregue e contam atrasados (regra 1). d: 5 VIDEO duplicados; o FEC do ultimo grupo, atrasado.
+  // k: os 2 primeiros VIDEO repetidos sao duplicados; a copia do ultimo ja chega com o quadro entregue
+  // e conta atrasado (regra 1); o FEC (2x) tambem chega depois, mas isso e normal e conta `fec_tardio`
+  // (P4.4: o FEC do ultimo grupo inflava `atrasados` em ~1 por quadro sem perda nenhuma).
+  // d: 5 VIDEO duplicados; o FEC do ultimo grupo, tardio.
   assert.equal(c.rem.contadores.duplicados, 2 + 5);
-  assert.equal(c.rem.contadores.atrasados, 3 + 1);
+  assert.equal(c.rem.contadores.atrasados, 1);
+  assert.equal(c.rem.contadores.fec_tardio, 2 + 1);
   c.dar([d[0]]);
-  assert.equal(c.rem.contadores.atrasados, 5);
+  assert.equal(c.rem.contadores.atrasados, 2);
 });
 
 test('perda e vencimento: quadro incompleto vence em 100 ms, leva os deltas seguintes e pede keyframe', () => {

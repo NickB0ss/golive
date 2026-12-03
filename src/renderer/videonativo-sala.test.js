@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { criarSalaNativa } = require('./videonativo-sala');
 
 /** Sala com tudo de mentira. `habilitado`: envio nativo ligado; `podeReceber`: navegador com decoder. */
-function montar({ habilitado = true, podeReceber = true, aceita = true, ligado } = {}) {
+function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, agora } = {}) {
   const sinais = [];
   const chamadas = [];
   const tiles = new Map();
@@ -12,6 +12,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado }
   const decs = [];
   const coberturas = [];
   const avisos = [];
+  const logs = [];
   let n = 100;
   const api = {
     habilitado: async () => habilitado,
@@ -45,10 +46,12 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado }
     podeReceber: () => podeReceber,
     aoCobertura: (peerId, cobre) => coberturas.push([peerId, cobre]),
     avisarNoTile: (tileId, motivo) => avisos.push([tileId, motivo]),
+    log: (l) => logs.push(l),
+    ...(agora ? { agora } : {}),
     ...(ligado === undefined ? {} : { ligado: () => ligado }),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
-  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas, avisos };
+  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas, avisos, logs };
 }
 
 test('envio desligado: nada sobe e ninguem recebe oferta', async () => {
@@ -281,4 +284,23 @@ test('P2.7: o aviso no tile e so para volta por falha de um tile que estava no n
   await m4.sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
   m4.sala.aoEventoMain({ tipo: 'recepcao-fim', sessao: 7, motivo: 'falha' });
   assert.deepEqual(m4.avisos, []);
+});
+
+test('P4.4: linha [diag] nativo-tela a cada 10 s por sessao, com o que o decoder fez no intervalo', async () => {
+  let t = 0;
+  const m = montar({ agora: () => t });
+  const porta = await recepcaoAtiva(m);
+  const c = m.decs[0].contadores;
+  Object.assign(c, { frames_descartados: 0, sem_referencia: 0, pedidos_keyframe: 0, fila_cheia: 0 });
+  const quadro = (q) => porta.onmessage({ data: { sessao: 7, quadro: q, keyframe: false, dados: new Uint8Array(4) } });
+  for (let q = 2; q <= 600; q += 1) {
+    t = q * (10000 / 600);
+    c.decodificados += 1;
+    c.entregues += 1;
+    quadro(q);
+  }
+  const linhas = m.logs.filter((l) => l.startsWith('[diag] nativo-tela:'));
+  assert.equal(linhas.length, 1);
+  assert.match(linhas[0], /tile=5 sessao=7 recebidos=\d+ decodificados=\d+ na_tela=\d+ /);
+  assert.match(linhas[0], /descartados=0 sem_referencia=0 fila_cheia=0 erros=0 keyframes_pedidos=0/);
 });
