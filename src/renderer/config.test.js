@@ -53,6 +53,12 @@ test('gpuPriority: desligada por padrao (P0.3), preserva true e ignora lixo', ()
   assert.equal(load(JSON.stringify({ v: 1, gpuPriority: 'sim' })).gpuPriority, false);
 });
 
+test('videoNativo: ligado por padrao (0.30.2), preserva false e ignora lixo', () => {
+  assert.equal(load(null).videoNativo, true);
+  assert.equal(load(serialize({ ...DEFAULTS, videoNativo: false })).videoNativo, false);
+  assert.equal(load(JSON.stringify({ v: 1, videoNativo: 'nao' })).videoNativo, true);
+});
+
 test('config antigo sem soundsEnabled nem clientId carrega com os defaults novos, sem quebrar', () => {
   const antigo = JSON.stringify({ v: 1, name: 'Nicolas' });
   const cfg = load(antigo);

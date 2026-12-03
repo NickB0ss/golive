@@ -105,6 +105,8 @@ jobs:
         run: |
           $p = 'dist/win-unpacked/resources/app.asar.unpacked/build/Release/golive_audio.node'
           if (!(Test-Path $p)) { throw "addon nativo ausente do pacote -- rode npm run build:native (auditoria 2026-09-18, P0-5)" }
+          $exe = 'dist/win-unpacked/resources/app.asar.unpacked/build/Release/golive-media.exe'
+          if (!(Test-Path $exe)) { throw "golive-media.exe ausente do pacote -- o modo nativo nao subiria (P4.1)" }
 
       # Abre o app EMPACOTADO de verdade (pagina real + preload + addon, janela
       # escondida, perfil temporario) e falha se o boot do renderer der erro,

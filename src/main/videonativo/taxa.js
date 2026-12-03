@@ -34,6 +34,10 @@ const FOLGA_MS = 5000;
 const ESPERA_POS_CORTE_MS = 1000; // um corte so mostra efeito na janela de perda seguinte
 const PERDA_FOLGA = 0.01;
 const KBPS_PISO_PADRAO = 1500;
+// No comeco da sessao o atraso subindo nao corta: o d minimo de quem assiste ainda nao assentou, o
+// primeiro quadro e keyframe e o video WebRTC continua indo em paralelo ate ser suspenso. Na 2a rodada
+// de 2 PCs (02/12/2026) isso cortou 12000 -> 1500 kbps 2 s depois de a sessao ligar. A perda corta.
+const AQUECIMENTO_MS = 3000;
 
 const us32 = (ms) => Math.floor(ms * 1000) >>> 0;
 
@@ -132,6 +136,7 @@ class ControleTaxa {
     this.perda = 0;
     this.contadores = { relatorios: 0, relatorio_excesso: 0, cortes: 0, subidas: 0 };
     const t = agora();
+    this._primeiroEm = null; // primeiro relatorio da sessao (o aquecimento conta dele)
     this._ultimoEm = -Infinity;
     this._corteEm = -Infinity;
     this._folgaDesde = t;
@@ -158,6 +163,7 @@ class ControleTaxa {
       return null;
     }
     this._ultimoEm = agora;
+    if (this._primeiroEm === null) this._primeiroEm = agora;
     this.contadores.relatorios++;
     this.rttUs = (us32(agora) - r.ecoTempo - r.ecoEsperaUs) | 0;
     this.historico.push(r);
@@ -173,23 +179,31 @@ class ControleTaxa {
     const perdaPeriodo = r.esperados > 0 ? Math.min(1, Math.max(0, 1 - r.recebidos / r.esperados)) : 0;
 
     const ult = this.historico.slice(-(SUBIDAS_ATRASO + 1));
-    let subindo = ult.length === SUBIDAS_ATRASO + 1 && r.atrasoMedioUs > ATRASO_ALTO_US;
+    const aquecendo = agora - this._primeiroEm < AQUECIMENTO_MS;
+    let subindo = !aquecendo && ult.length === SUBIDAS_ATRASO + 1 && r.atrasoMedioUs > ATRASO_ALTO_US;
     for (let i = 1; subindo && i < ult.length; i++) if (ult[i].atrasoMedioUs <= ult[i - 1].atrasoMedioUs) subindo = false;
 
-    const congestao = this.perda > PERDA_CORTE || subindo;
+    const porPerda = this.perda > PERDA_CORTE;
+    const congestao = porPerda || subindo;
     if (congestao || perdaPeriodo > PERDA_FOLGA || r.atrasoMedioUs > ATRASO_ALTO_US) this._folgaDesde = agora;
 
     if (congestao && agora - this._corteEm >= ESPERA_POS_CORTE_MS && this.kbps > this.piso) {
       this._corteEm = agora;
       this.contadores.cortes++;
-      const motivo = subindo ? 'atraso' : `perda ${(100 * this.perda).toFixed(1)}%`;
-      // Queda grande de banda: -20 % por segundo demoraria; o kbps recebido diz quanto passa. Mas so
-      // quando chegou bem menos do que saiu: com a tela parada o encoder produz pouco, o recebido e
-      // baixo por isso, e usa-lo como teto derrubava a taxa a ~1,7 Mbps e ela levava ~90 s para
-      // voltar (1a rodada de 2 PCs, 02/12/2026).
-      const estrangulou = typeof kbpsEnviado !== 'number' || r.kbps < kbpsEnviado * FATOR_ESTRANGULOU;
-      const tetoRecebido = r.kbps > 0 && estrangulou ? r.kbps * FATOR_RECEBIDO : Infinity;
+      // Queda grande de banda: -20 % por segundo demoraria; o kbps recebido no ultimo relatorio diz
+      // quanto passa agora. Mas so com perda (o atraso subindo sozinho nao diz a capacidade) e quando
+      // chegou bem menos do que saiu. Essa comparacao usa o recebido no mesmo 1 s que o kbps do encoder
+      // mede (os ultimos 5 relatorios): um relatorio so (200 ms) logo depois de um keyframe com a tela
+      // parada traz quase nada, parecia estrangulado, e o teto derrubava a taxa ao piso, que levava
+      // ~2 min para voltar (1a e 2a rodadas de 2 PCs, 02/12/2026).
+      const recebido = this._kbpsRecebido();
+      const estrangulou = typeof kbpsEnviado !== 'number' || recebido < kbpsEnviado * FATOR_ESTRANGULOU;
+      const tetoRecebido = porPerda && r.kbps > 0 && estrangulou ? r.kbps * FATOR_RECEBIDO : Infinity;
       const novo = Math.min(this.kbps * FATOR_CORTE, tetoRecebido);
+      const encoder = typeof kbpsEnviado === 'number' ? Math.round(kbpsEnviado) : '?';
+      const motivo = `${porPerda ? 'perda' : 'atraso'}; perda ${(100 * this.perda).toFixed(1)}%, `
+        + `atraso ${(r.atrasoMedioUs / 1000).toFixed(1)} ms, recebido ${recebido} kbps em 1 s `
+        + `(${r.kbps} no ultimo relatorio), encoder ${encoder} kbps`;
       return this._mudar(Math.max(this.piso, Math.round(novo)), motivo);
     }
     if (!congestao && agora - this._folgaDesde >= FOLGA_MS && this.kbps < this.teto) {
@@ -198,6 +212,18 @@ class ControleTaxa {
       return this._mudar(Math.min(this.teto, Math.round(this.kbps * FATOR_SUBIDA)), 'folga');
     }
     return null;
+  }
+
+  /** kbps recebido nos relatorios do historico, pesado pelo intervalo de cada um. */
+  _kbpsRecebido() {
+    let soma = 0;
+    let peso = 0;
+    for (const h of this.historico) {
+      const w = h.intervaloUs > 0 ? h.intervaloUs : 1;
+      soma += h.kbps * w;
+      peso += w;
+    }
+    return peso > 0 ? Math.round(soma / peso) : 0;
   }
 
   _mudar(kbps, motivo) {
@@ -209,6 +235,6 @@ class ControleTaxa {
 }
 
 module.exports = {
-  MedidorRelatorio, ControleTaxa, KBPS_PISO_PADRAO, PERDA_CORTE, FOLGA_MS, ATRASO_ALTO_US,
+  MedidorRelatorio, ControleTaxa, KBPS_PISO_PADRAO, PERDA_CORTE, FOLGA_MS, ATRASO_ALTO_US, AQUECIMENTO_MS,
   INTERVALO_RELATORIO_MS: C.INTERVALO_RELATORIO_MS,
 };

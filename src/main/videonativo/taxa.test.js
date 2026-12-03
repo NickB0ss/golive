@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const P = require('./pacote');
-const { MedidorRelatorio, ControleTaxa, FOLGA_MS } = require('./taxa');
+const { MedidorRelatorio, ControleTaxa, FOLGA_MS, AQUECIMENTO_MS } = require('./taxa');
 
 const us = (ms) => Math.floor(ms * 1000) >>> 0;
 
@@ -110,9 +110,18 @@ test('controle: o kbps recebido so vira teto quando chegou bem menos do que o en
   assert.equal(d.relatorio(rel({ recebidos: 90, kbps: 3000 }), { kbpsEnviado: 9000 }), 2550);
 });
 
+// Relatorios limpos ate passar o aquecimento do comeco da sessao (o atraso so corta depois dele).
+function aquecer(c, passo) {
+  for (let i = 0; i < AQUECIMENTO_MS / 200; i++) assert.equal(passo(), null);
+}
+
 test('controle: atraso medio subindo 3 vezes seguidas e acima de 10 ms corta', () => {
   let t = 0;
   const c = new ControleTaxa({ kbps: 10000, teto: 20000, agora: () => t });
+  aquecer(c, () => {
+    t += 200;
+    return c.relatorio(rel());
+  });
   const out = [4000, 7000, 9000, 12000].map((a) => {
     t += 200;
     return c.relatorio(rel({ atrasoMedioUs: a }));
@@ -124,6 +133,62 @@ test('controle: atraso medio subindo 3 vezes seguidas e acima de 10 ms corta', (
     t += 200;
     assert.equal(c2.relatorio(rel({ atrasoMedioUs: 15000 })), null);
   }
+});
+
+test('controle: no comeco da sessao o atraso subindo nao corta (aquecimento); a perda corta', () => {
+  // 2a rodada de 2 PCs (02/12/2026): 2 s depois de a sessao ligar, o atraso subiu (keyframe inicial e
+  // o WebRTC ainda mandando video em paralelo) e o alvo foi de 12000 ao piso.
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 12000, teto: 12000, agora: () => t });
+  const out = [4000, 7000, 9000, 12000, 15000, 18000].map((a) => {
+    t += 200;
+    return c.relatorio(rel({ atrasoMedioUs: a, kbps: 9000 }), { kbpsEnviado: 9800 });
+  });
+  assert.deepEqual(out, [null, null, null, null, null, null]);
+  t += 200;
+  const corte = c.relatorio(rel({ recebidos: 50 }), { kbpsEnviado: 9800 });
+  assert.equal(corte, 9600, 'perda no aquecimento corta como sempre');
+});
+
+test('controle: corte por atraso e so 20 %, mesmo com pouco recebido no relatorio', () => {
+  // O kbps de um relatorio (200 ms) contra o do encoder (1 s) nao diz a capacidade: depois de um
+  // keyframe com a tela parada, o relatorio traz quase nada e o corte ia ao piso.
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 12000, teto: 12000, agora: () => t });
+  aquecer(c, () => {
+    t += 200;
+    return c.relatorio(rel({ kbps: 9000 }), { kbpsEnviado: 9800 });
+  });
+  const out = [4000, 7000, 9000, 12000].map((a) => {
+    t += 200;
+    return c.relatorio(rel({ atrasoMedioUs: a, kbps: 300 }), { kbpsEnviado: 9800 });
+  });
+  assert.deepEqual(out, [null, null, null, 9600]);
+});
+
+test('controle: o estrangulamento compara o recebido de 1 s (5 relatorios) com o do encoder', () => {
+  // Quatro relatorios a ~9 Mbps e um quase vazio com a perda: em 1 s chegou 7,3 de 8 Mbps, nao
+  // estrangulou; o corte e o de 20 %, nao 85 % dos 500 kbps do ultimo relatorio.
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 9600, teto: 12000, agora: () => t });
+  const passo = (o) => {
+    t += 200;
+    return c.relatorio(rel({ intervaloUs: 200000, ...o }), { kbpsEnviado: 8000 });
+  };
+  for (let i = 0; i < 4; i++) assert.equal(passo({ kbps: 9000 }), null);
+  assert.equal(passo({ kbps: 500, recebidos: 60 }), 7680);
+});
+
+test('controle: cada corte vai ao log com perda, atraso, recebido e encoder', () => {
+  let t = 0;
+  const linhas = [];
+  const c = new ControleTaxa({ kbps: 10000, teto: 10000, agora: () => t, log: (l) => linhas.push(l) });
+  t += 200;
+  c.relatorio(rel({ recebidos: 50, kbps: 3000, atrasoMedioUs: 4200 }), { kbpsEnviado: 9000 });
+  assert.deepEqual(linhas, [
+    '[nativo] taxa 10000 -> 2550 kbps (perda; perda 50.0%, atraso 4.2 ms, recebido 3000 kbps em 1 s '
+      + '(3000 no ultimo relatorio), encoder 9000 kbps)',
+  ]);
 });
 
 test('controle: folga por 5 s sobe 10% ate o teto; piso segura os cortes', () => {

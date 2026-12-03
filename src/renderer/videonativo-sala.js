@@ -15,7 +15,9 @@
  *   - no primeiro quadro decodificado, o tile troca a track de VIDEO pela nativa; o audio segue o
  *     do WebRTC (D-08), que continua chegando e e reaplicado se a conexao WebRTC for refeita;
  *   - fim da sessao (qualquer lado): o tile volta ao stream WebRTC, que nunca parou (D-09).
- * O WebRTC nao e desligado aqui: a troca automatica e a opcao na interface sao o P2.7.
+ * O WebRTC nao e desligado aqui: a troca automatica e o P2.7.
+ * `d.ligado()` e a opcao "Video nativo" das Configuracoes (0.30.2, ligada por padrao): desligada, a
+ * pessoa nao transmite pelo nativo e recusa as ofertas com "desligado" (fica so no WebRTC).
  *
  * Dependencias injetadas: os testes rodam no node sem DOM nem Electron.
  */
@@ -35,6 +37,7 @@
    */
   function criarSalaNativa(d) {
     const logger = { log: d.log || (() => {}) };
+    const ligado = d.ligado || (() => true);
     const envio = { ativo: false, sessoes: new Map() }; // sessao -> peerId
     // Espectadores que ja recebem o video nativo: o app suspende o video WebRTC deles (0.30.1).
     const cobertos = new Set();
@@ -63,7 +66,7 @@
     // ---------------------------------------------------------------- envio
 
     async function iniciarEnvio({ sourceId, fps, kbps, altura, peers = [] }) {
-      if (!(await d.api.habilitado())) return false;
+      if (!ligado() || !(await d.api.habilitado())) return false;
       const r = await d.api.iniciarEnvio({ sourceId, fps, kbps, altura });
       if (!r || !r.ok) {
         logger.log(`[nativo] envio nao subiu: ${r ? r.erro : '?'}`);
@@ -114,6 +117,10 @@
 
     async function receberOferta(msg) {
       const responder = (r) => d.enviarSinal({ type: 'nativo-resposta', to: String(msg.from), sessao: msg.sessao, ...r });
+      if (!ligado()) {
+        responder({ aceita: false, motivo: 'desligado' });
+        return;
+      }
       if (!podeReceber()) {
         responder({ aceita: false, motivo: 'sem-decoder' });
         return;

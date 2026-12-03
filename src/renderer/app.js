@@ -511,6 +511,7 @@
   const argsDoTile = new Map(); // tileId -> {displayName, opts}
   const salaNativa = window.GoLive.videonativoSala.criarSalaNativa({
     api: window.golive.nativo,
+    ligado: () => cfg.videoNativo !== false,
     enviarSinal: (m) => {
       if (currentSession?.sig?.isOpen()) currentSession.sig.send(m);
     },
@@ -1080,6 +1081,11 @@
         cfg = { ...cfg, gpuPriority: enabled };
         persist();
         window.golive.setPrioridadeGpu?.(enabled);
+      },
+      // Vale na proxima transmissao e nas proximas ofertas recebidas (videonativo-sala.js).
+      onVideoNativoChange: (enabled) => {
+        cfg = { ...cfg, videoNativo: enabled };
+        persist();
       },
       getRecentSounds: () => sound.getRecent(),
       onTestSounds: async (onProgress) => {
@@ -5060,9 +5066,9 @@
       recomputeTree('screen');
       showShareControls();
       controlsShown = true;
-      // Video nativo (P2.6): com GOLIVE_VIDEO_NATIVO=1, o golive-media transmite a mesma fonte por UDP
-      // em paralelo ao WebRTC; quem assiste troca o video do tile quando o nativo chega (P2.7: troca
-      // automatica e opcao na interface).
+      // Video nativo (P2.6; ligado por padrao desde a 0.30.2, opcao nas Configuracoes): o golive-media
+      // transmite a mesma fonte por UDP; quem assiste troca o video do tile quando o nativo chega, e o
+      // video WebRTC dele fica suspenso enquanto isso (0.30.1).
       salaNativa.iniciarEnvio({ sourceId, fps: quality.fps, kbps: Math.round(quality.bitrate / 1000),
         altura: quality.height, peers: [...session.mesh.peers.keys()].map(String) })
         .catch((err) => console.warn('[nativo] envio falhou:', err));

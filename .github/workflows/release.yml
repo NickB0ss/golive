@@ -72,6 +72,9 @@ jobs:
           # por processo (P0-5 da auditoria de 2026-09-18).
           $addon = 'dist/win-unpacked/resources/app.asar.unpacked/build/Release/golive_audio.node'
           if (!(Test-Path $addon)) { throw "addon nativo ausente do pacote -- o instalador sairia sem captura de audio por processo" }
+          # Desde a 0.30.2 o modo nativo vem ligado e precisa do exe fora do asar (P4.1).
+          $exe = 'dist/win-unpacked/resources/app.asar.unpacked/build/Release/golive-media.exe'
+          if (!(Test-Path $exe)) { throw "golive-media.exe ausente do pacote -- o instalador sairia sem o modo nativo" }
 
       # Um rascunho so, com os tres arquivos do MESMO build. Publicar continua
       # sendo clique manual (`gh release edit <tag> --draft=false --latest`).

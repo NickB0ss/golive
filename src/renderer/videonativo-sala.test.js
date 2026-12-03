@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { criarSalaNativa } = require('./videonativo-sala');
 
 /** Sala com tudo de mentira. `habilitado`: envio nativo ligado; `podeReceber`: navegador com decoder. */
-function montar({ habilitado = true, podeReceber = true, aceita = true } = {}) {
+function montar({ habilitado = true, podeReceber = true, aceita = true, ligado } = {}) {
   const sinais = [];
   const chamadas = [];
   const tiles = new Map();
@@ -43,6 +43,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true } = {}) {
     criarStream: (tracks) => ({ tracks, getAudioTracks: () => tracks.filter((t) => t.kind === 'audio') }),
     podeReceber: () => podeReceber,
     aoCobertura: (peerId, cobre) => coberturas.push([peerId, cobre]),
+    ...(ligado === undefined ? {} : { ligado: () => ligado }),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
   return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas };
@@ -53,6 +54,14 @@ test('envio desligado: nada sobe e ninguem recebe oferta', async () => {
   assert.equal(await sala.iniciarEnvio({ sourceId: 'screen:0:0', fps: 60, kbps: 12000, altura: 1080, peers: ['2'] }), false);
   assert.deepEqual(sinais, []);
   assert.deepEqual(chamadas, []);
+});
+
+test('opcao desligada nas Configuracoes: nao transmite e recusa ofertas com "desligado"', async () => {
+  const { sala, sinais, chamadas } = montar({ ligado: false });
+  assert.equal(await sala.iniciarEnvio({ sourceId: 'screen:0:0', fps: 60, kbps: 12000, altura: 1080, peers: ['2'] }), false);
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '3', origem: '3', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
+  assert.deepEqual(chamadas, []);
+  assert.deepEqual(sinais, [{ type: 'nativo-resposta', to: '3', sessao: 7, aceita: false, motivo: 'desligado' }]);
 });
 
 test('envio: sobe o exe e oferece a cada espectador, inclusive quem chega depois, uma vez cada', async () => {

@@ -4655,6 +4655,11 @@
             <span class="opt__desc">${t('ui.diag.prioridadeGpuAjuda')}</span></span>
           <input id="settings-gpu-priority" class="switch" type="checkbox" />
         </label>
+        <label class="opt">
+          <span class="opt__text"><span class="opt__title">${t('ui.diag.videoNativo')}</span>
+            <span class="opt__desc">${t('ui.diag.videoNativoAjuda')}</span></span>
+          <input id="settings-video-nativo" class="switch" type="checkbox" />
+        </label>
       </div>
       <div class="settings__block">
         <p class="field__help">${t('ui.diag.numerosAjuda')}</p>
@@ -4671,6 +4676,7 @@
     $('settings-sounds').checked = config.soundsEnabled;
     $('settings-live-notify').checked = config.liveNotifyEnabled;
     $('settings-gpu-priority').checked = config.gpuPriority;
+    $('settings-video-nativo').checked = config.videoNativo !== false;
 
     $('settings-profile-name').addEventListener('input', (event) => {
       deps.onNameChange(event.target.value);
@@ -4699,6 +4705,9 @@
     });
     $('settings-gpu-priority').addEventListener('change', () => {
       deps.onGpuPriorityChange($('settings-gpu-priority').checked);
+    });
+    $('settings-video-nativo').addEventListener('change', () => {
+      deps.onVideoNativoChange($('settings-video-nativo').checked);
     });
 
     // Nomes, estados e motivos do historico de sons chegam como codigos tecnicos (sound.js e

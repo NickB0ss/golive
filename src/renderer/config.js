@@ -183,6 +183,8 @@
     // Prioridade de GPU durante a transmissao (D-01). Desligada por padrao
     // depois do P0.2: ganho pequeno na captura, ~10 fps a menos no jogo.
     gpuPriority: false,
+    // Video nativo (golive-media.exe por UDP, 0.30.2): ligado por padrao; desligado, fica so o WebRTC.
+    videoNativo: true,
     quality: qualityFromPreset(DEFAULT_QUALITY_PRESET),
     camera: {
       width: 1280,
@@ -394,6 +396,7 @@
       soundsEnabled: typeof parsed.soundsEnabled === 'boolean' ? parsed.soundsEnabled : DEFAULTS.soundsEnabled,
       liveNotifyEnabled: typeof parsed.liveNotifyEnabled === 'boolean' ? parsed.liveNotifyEnabled : DEFAULTS.liveNotifyEnabled,
       gpuPriority: typeof parsed.gpuPriority === 'boolean' ? parsed.gpuPriority : DEFAULTS.gpuPriority,
+      videoNativo: typeof parsed.videoNativo === 'boolean' ? parsed.videoNativo : DEFAULTS.videoNativo,
       quality: loadQuality(parsed.quality),
       camera: mergeSection(DEFAULTS.camera, parsed.camera),
       network: { ...mergeSection(DEFAULTS.network, parsed.network), tree: true },
