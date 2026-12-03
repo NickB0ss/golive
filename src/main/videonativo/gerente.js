@@ -91,6 +91,16 @@ class GerenteNativo {
     } catch (e) {
       return { ok: false, erro: `spawn: ${e.message}` };
     }
+    // P2.7: exe que nao sobe (ENOENT, EACCES) nao lanca: o pid fica vazio, o 'error' vem no tick
+    // seguinte e o 'exit' nunca vem. Sem isto o envio ficava "no ar" com um exe que nao existe.
+    if (filho.pid === undefined) {
+      const erro = await new Promise((resolve) => {
+        filho.once('error', (e) => resolve(e.code || e.message));
+        setImmediate(() => resolve('sem pid'));
+      });
+      this.log(`[nativo] golive-media nao subiu: ${erro}`);
+      return { ok: false, erro: `spawn: ${erro}` };
+    }
     this.exe = filho;
     this.parando = false;
     this.kbpsTeto = kbps;

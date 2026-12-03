@@ -213,6 +213,7 @@
     'ui.palco.escolhaQuem': 'Escolha quem assistir aqui ou nas fontes, embaixo.',
     'ui.palco.quandoTransmitir': 'Quem transmitir aparece na barra da sala, lá embaixo. Clique para assistir.',
     'ui.tile.transmissaoPausada': 'Transmissão pausada',
+    'ui.tile.nativoVoltou': 'O vídeo nativo falhou; voltou ao vídeo padrão',
     'ui.tile.assistirPessoa': 'Assistir {nome}',
     'ui.tile.transmitirTela': 'Transmitir tela',
     'ui.tile.estaFonte': 'Esta fonte',

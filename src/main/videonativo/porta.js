@@ -7,6 +7,9 @@
  *   - NACK e PEDIR_KEYFRAME que o Remontador pede (5.3, 5.4);
  *   - RELATORIO a cada INTERVALO_RELATORIO_MS (5.5, medido por `MedidorRelatorio` de taxa.js);
  *   - silencio de SILENCIO_MAX_MS: TCHAU motivo 5 e fim da sessao (5.8);
+ *   - nenhum quadro em SILENCIO_MAX_MS desde a abertura, fora o tempo em pausa (o OLA diz), mesmo com
+ *     OLA chegando: TCHAU motivo 2 e fim "falha" (P2.7, D-09). Depois do primeiro quadro, a falta de
+ *     quadro nao conta: o WGC nao entrega quadro com a tela parada;
  *   - TCHAU recebido: fim da sessao (5.7).
  * Tudo sai deste mesmo socket, para o endereco do ultimo pacote de ida que avancou a janela de
  * replay (9.2). Os quadros inteiros vao para `aoQuadro(sessao, {quadro, keyframe, dados})`; quem
@@ -68,11 +71,15 @@ class PortaVideo {
     this.socket = null;
     this.porta = null;
     this._timer = null;
-    this._estado = new Map(); // sessao -> {chave, seq, medidor, olas[], relatorioEm}
+    this._estado = new Map(); // sessao -> {chave, seq, medidor, olas[], relatorioEm, teveQuadro, semQuadroDesde}
     this.receptor = new ReceptorVideo({
       agora,
       log,
-      aoQuadro: (sessao, q) => this.aoQuadro(sessao, q),
+      aoQuadro: (sessao, q) => {
+        const e = this._estado.get(sessao);
+        if (e) e.teveQuadro = true;
+        this.aoQuadro(sessao, q);
+      },
       aoNack: (sessao, entradas) => this._mandar(sessao, TIPO.NACK, payloadNack(entradas)),
       aoPedirKeyframe: (sessao, p) => this._mandar(sessao, TIPO.PEDIR_KEYFRAME, payloadPedirKeyframe(p)),
       aoOla: (sessao, ola) => this._responderOla(sessao, ola),
@@ -135,6 +142,8 @@ class PortaVideo {
       medidor: new MedidorRelatorio({ agora: this.agora }),
       olas: [],
       relatorioEm: this.agora(),
+      teveQuadro: false,
+      semQuadroDesde: this.agora(), // reinicia enquanto pausado
     });
     return r;
   }
@@ -150,7 +159,7 @@ class PortaVideo {
     if (s) s.remontador.pedirKeyframe(motivo);
   }
 
-  /** Vencimentos, NACK e FEC (a cada 5 ms), RELATORIO e silencio. */
+  /** Vencimentos, NACK e FEC (a cada 5 ms), RELATORIO, silencio e sessao sem quadro. */
   tick() {
     this.receptor.tick();
     const agora = this.agora();
@@ -160,6 +169,15 @@ class PortaVideo {
       if (agora - s.ultimoEm >= C.SILENCIO_MAX_MS) {
         this._terminar(sessao, 'silencio', true);
         continue;
+      }
+      if (!e.teveQuadro) {
+        if (s.estado === 1) {
+          e.semQuadroDesde = agora;
+        } else if (agora - e.semQuadroDesde >= C.SILENCIO_MAX_MS) {
+          this.log(`[videonativo] sessao ${sessao}: nenhum quadro em ${C.SILENCIO_MAX_MS} ms`);
+          this._terminar(sessao, 'falha', true);
+          continue;
+        }
       }
       if (s.endereco && agora - e.relatorioEm >= C.INTERVALO_RELATORIO_MS) {
         e.relatorioEm = agora;

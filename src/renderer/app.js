@@ -364,6 +364,21 @@
   // cada updateStats. Espelha peerQuality (por-conexao, do lado de quem
   // transmite): este e por-tile, do lado de quem assiste.
   const viewerHealth = new Map();
+  // P2.7: o tile voltou do video nativo para o WebRTC por falha -> aviso discreto no mesmo chip da
+  // saude, por alguns segundos (tileId -> ate quando, em performance.now()). Um veredito de saude ruim
+  // de verdade tem prioridade sobre o aviso.
+  const avisoNativo = new Map();
+  const AVISO_NATIVO_MS = 8000;
+  function chipComAviso(tileId, st, now = performance.now()) {
+    const ate = avisoNativo.get(tileId);
+    if (ate === undefined) return st;
+    if (now >= ate) {
+      avisoNativo.delete(tileId);
+      return st;
+    }
+    if (st && st.text && st.level !== 'ok') return st;
+    return { ...(st || {}), text: t('ui.tile.nativoVoltou'), level: 'warn' };
+  }
   // Mesma historese, do lado de quem transmite: por peerId, alimentada pelo
   // receiveHealth que AQUELE peer reportou sobre a NOSSA tela (ou a que
   // repassamos). So o nivel importa aqui -- o member row so mostra um chip
@@ -431,12 +446,15 @@
       const prev = viewerHealth.get(tileId) || health.initialState();
       const st = health.next(prev, rh, owner?.limit ?? null, now);
       viewerHealth.set(tileId, st);
-      ui.grid.setHealthChip(tileId, st);
+      ui.grid.setHealthChip(tileId, chipComAviso(tileId, st, now));
     }
     // Tile que saiu do ar (dropTile ja limpou tileSource) nao pode segurar
     // um veredicto velho pra o proximo tile que reusar o mesmo id.
     for (const tileId of [...viewerHealth.keys()]) {
       if (!seen.has(tileId)) viewerHealth.delete(tileId);
+    }
+    for (const tileId of [...avisoNativo.keys()]) {
+      if (!seen.has(tileId)) avisoNativo.delete(tileId);
     }
   }
   // Escada de degradacao automatica da TELA, alimentada pela telemetria de
@@ -536,6 +554,11 @@
         reapplyAudienceQuality();
         console.info(`[nativo] video WebRTC de #${peerId}: ${wanted ? 'religado' : 'suspenso'}`);
       }
+    },
+    // P2.7: o tile voltou ao WebRTC por falha do nativo; o updateStats mantem o aviso por alguns segundos.
+    avisarNoTile: (tileId) => {
+      avisoNativo.set(tileId, performance.now() + AVISO_NATIVO_MS);
+      ui.grid.setHealthChip(tileId, chipComAviso(tileId, viewerHealth.get(tileId)));
     },
     log: (l) => console.log(l),
   });

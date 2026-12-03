@@ -144,6 +144,78 @@ test('silencio de 5 s: TCHAU motivo 5 de volta e fim "silencio"', async () => {
   }
 });
 
+/** Manda um OLA de ida e espera o OLA de volta dele (o relogio de mentira ja no valor certo). */
+async function olaEsperado(em, numero, estado = 0) {
+  const antes = em.voltas.filter((p) => p.tipo === TIPO.OLA).length;
+  em.mandar({ tipo: TIPO.OLA, payload: payloadOla({ estado }) }, numero);
+  for (let i = 0; i < 100 && em.voltas.filter((p) => p.tipo === TIPO.OLA).length === antes; i++) await pausa(2);
+}
+
+test('P2.7: OLA chegando mas nenhum quadro em 5 s: TCHAU motivo 2 e fim "falha"', async () => {
+  let agora = 0;
+  const { porta, numero, em, fins } = await montar({ agora: () => agora });
+  try {
+    for (agora = 0; agora < C.SILENCIO_MAX_MS; agora += 1000) {
+      await olaEsperado(em, numero);
+      porta.tick();
+    }
+    assert.deepEqual(fins, []);
+    agora = C.SILENCIO_MAX_MS;
+    await olaEsperado(em, numero);
+    porta.tick();
+    assert.deepEqual(fins, [{ sessao: SESSAO, motivo: 'falha' }]);
+    const tchau = await em.esperar((p) => p.tipo === TIPO.TCHAU);
+    assert.equal(tchau.campos.motivo, C.MOTIVO_TCHAU.FALHA);
+  } finally {
+    porta.fechar();
+    em.fechar();
+  }
+});
+
+test('P2.7: pausa nao conta para os 5 s sem quadro; conta de novo a partir da volta', async () => {
+  let agora = 0;
+  const { porta, numero, em, fins } = await montar({ agora: () => agora });
+  try {
+    for (agora = 0; agora <= 12000; agora += 1000) {
+      await olaEsperado(em, numero, 1); // pausado desde o comeco
+      porta.tick();
+    }
+    assert.deepEqual(fins, []);
+    // A conta recomeca do ultimo tick em pausa (12000; o tick de verdade roda a cada 5 ms).
+    for (agora = 13000; agora < 12000 + C.SILENCIO_MAX_MS; agora += 1000) {
+      await olaEsperado(em, numero, 0);
+      porta.tick();
+    }
+    assert.deepEqual(fins, []);
+    agora = 12000 + C.SILENCIO_MAX_MS;
+    await olaEsperado(em, numero, 0);
+    porta.tick();
+    assert.deepEqual(fins, [{ sessao: SESSAO, motivo: 'falha' }]);
+  } finally {
+    porta.fechar();
+    em.fechar();
+  }
+});
+
+test('P2.7: depois do primeiro quadro, so OLA (tela parada) nao derruba a sessao', async () => {
+  let agora = 0;
+  const { porta, numero, em, fins, quadros } = await montar({ agora: () => agora });
+  try {
+    await olaEsperado(em, numero);
+    for (const p of fragmentarQuadro(crypto.randomBytes(3000), { quadro: 1, keyframe: true })) em.mandar(p, numero);
+    for (let i = 0; i < 50 && !quadros.length; i++) await pausa(5);
+    assert.equal(quadros.length, 1);
+    for (agora = 1000; agora <= 20000; agora += 1000) {
+      await olaEsperado(em, numero);
+      porta.tick();
+    }
+    assert.deepEqual(fins, []);
+  } finally {
+    porta.fechar();
+    em.fechar();
+  }
+});
+
 test('RELATORIO sai a cada 200 ms depois que ha endereco de volta', async () => {
   let agora = 0;
   const { porta, numero, em } = await montar({ agora: () => agora });
