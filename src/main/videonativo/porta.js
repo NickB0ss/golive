@@ -10,7 +10,8 @@
  *   - nenhum quadro em SILENCIO_MAX_MS desde a abertura, fora o tempo em pausa (o OLA diz), mesmo com
  *     OLA chegando: TCHAU motivo 2 e fim "falha" (P2.7, D-09). Depois do primeiro quadro, a falta de
  *     quadro nao conta: o WGC nao entrega quadro com a tela parada;
- *   - TCHAU recebido: fim da sessao (5.7).
+ *   - TCHAU recebido: fim da sessao (5.7);
+ *   - a cada DIAG_MS, uma linha `[diag] nativo-recepcao` por sessao com o que chegou no intervalo (P4.4).
  * Tudo sai deste mesmo socket, para o endereco do ultimo pacote de ida que avancou a janela de
  * replay (9.2). Os quadros inteiros vao para `aoQuadro(sessao, {quadro, keyframe, dados})`; quem
  * usa (main.js no P2.6, a bancada no P2.5) repassa ao renderer.
@@ -36,6 +37,10 @@ const OLAS_POR_S = 10;
 const TCHAU_REPETICOES = 3;
 const TCHAU_INTERVALO_MS = 20;
 const BUFFER_RECEPCAO = 4 * 1024 * 1024; // ~30 keyframes 1080p de folga
+const DIAG_MS = 10000; // mesmo passo do `[diag] nativo-envio` de quem transmite (gerente.js)
+// Contadores do Remontador que vao para a linha [diag], como delta do intervalo: nome na linha -> contador.
+const CAMPOS_DIAG = [['vencidos', 'quadros_vencidos'], ['descartados', 'quadros_descartados'], ['nacks', 'nacks'],
+  ['fec', 'recuperados_fec'], ['fec_tardio', 'fec_tardio'], ['atrasados', 'atrasados']];
 
 const us32 = (ms) => Math.floor(ms * 1000) >>> 0;
 
@@ -81,7 +86,11 @@ class PortaVideo {
         this.aoQuadro(sessao, q);
       },
       aoNack: (sessao, entradas) => this._mandar(sessao, TIPO.NACK, payloadNack(entradas)),
-      aoPedirKeyframe: (sessao, p) => this._mandar(sessao, TIPO.PEDIR_KEYFRAME, payloadPedirKeyframe(p)),
+      aoPedirKeyframe: (sessao, p) => {
+        const e = this._estado.get(sessao);
+        if (e) e.diag.keyframes += 1;
+        this._mandar(sessao, TIPO.PEDIR_KEYFRAME, payloadPedirKeyframe(p));
+      },
       aoOla: (sessao, ola) => this._responderOla(sessao, ola),
       aoFim: (sessao, motivo) => this._terminar(sessao, MOTIVO_FIM_TEXTO[motivo] || 'fim', false),
     });
@@ -144,6 +153,7 @@ class PortaVideo {
       relatorioEm: this.agora(),
       teveQuadro: false,
       semQuadroDesde: this.agora(), // reinicia enquanto pausado
+      diag: { em: this.agora(), bytes: 0, keyframes: 0, anterior: {} },
     });
     return r;
   }
@@ -179,6 +189,7 @@ class PortaVideo {
           continue;
         }
       }
+      if (agora - e.diag.em >= DIAG_MS) this._diag(sessao, s, e, agora);
       if (s.endereco && agora - e.relatorioEm >= C.INTERVALO_RELATORIO_MS) {
         e.relatorioEm = agora;
         const r = e.medidor.gerar(s.remontador.contadores);
@@ -203,7 +214,22 @@ class PortaVideo {
     const r = this.receptor.receber(buf, endereco);
     if (!r.ok) return;
     const e = this._estado.get(r.sessao);
-    if (e && this.receptor.sessao(r.sessao)) e.medidor.aoPacote({ seq: r.pacote.seq, tempo: r.pacote.tempo, bytes: buf.length });
+    if (e && this.receptor.sessao(r.sessao)) {
+      e.medidor.aoPacote({ seq: r.pacote.seq, tempo: r.pacote.tempo, bytes: buf.length });
+      e.diag.bytes += buf.length;
+    }
+  }
+
+  /** P4.4: o que chegou desta sessao desde a ultima linha (quadros inteiros, kbps e os descartes). */
+  _diag(sessao, s, e, agora) {
+    const c = s.remontador.contadores;
+    const d = e.diag;
+    const delta = (k) => (c[k] || 0) - (d.anterior[k] || 0);
+    const kbps = Math.round((d.bytes * 8) / Math.max(1, agora - d.em));
+    const campos = CAMPOS_DIAG.map(([nome, k]) => `${nome}=${delta(k)}`).join(' ');
+    this.log(`[diag] nativo-recepcao: sessao=${sessao} de=${s.origem} quadros=${delta('quadros_completos')} `
+      + `kbps=${kbps} ${campos} keyframes_pedidos=${d.keyframes}${s.estado === 1 ? ' pausado' : ''}`);
+    e.diag = { em: agora, bytes: 0, keyframes: 0, anterior: { ...c } };
   }
 
   _responderOla(sessao, ola) {

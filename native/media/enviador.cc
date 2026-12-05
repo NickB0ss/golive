@@ -6,6 +6,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <timeapi.h>
 #endif
 
 #include <array>
@@ -19,6 +20,7 @@
 #include "pacote.h"
 #include "protocolo.h"
 #include "reenvio.h"
+#include "ritmo.h"
 #include "sha256.h"
 
 namespace {
@@ -101,7 +103,6 @@ namespace {
 using namespace protocolo;
 
 constexpr std::int64_t kMs = 1000;                // microssegundos
-constexpr std::int64_t kEspalharUs = 2000;        // pacing de um quadro (P2.2)
 constexpr std::size_t kMaxFilaQuadros = 2;        // quadros esperando a thread (nunca acumular)
 constexpr int kTchauVezes = 3;
 constexpr std::int64_t kTchauIntervaloUs = 20 * kMs;
@@ -124,6 +125,13 @@ std::uint32_t Le32(const std::uint8_t* p) {
          (static_cast<std::uint32_t>(p[2]) << 8) | p[3];
 }
 
+// Um datagrama de video ou FEC esperando a hora dele (ritmo.h). Sela na hora de sair: a sequencia e o
+// tempo do cabecalho sao os do envio de fato.
+struct Agendado {
+  std::int64_t quandoUs;
+  PacoteAberto p;
+};
+
 struct Sessao {
   std::uint32_t id = 0;
   std::array<std::uint8_t, TAM_CHAVE> chave{};
@@ -144,6 +152,8 @@ struct Sessao {
   std::uint32_t ecoTempo = 0;
   std::int64_t ecoChegadaUs = 0;
   bool temEco = false;
+  Ritmo ritmo;
+  std::deque<Agendado> saida;
 };
 
 struct Pendente {
@@ -186,6 +196,7 @@ struct Enviador::Impl {
   std::vector<Pendente> pendentes;
   bool pausado = false;
   bool encerrando = false;
+  bool periodo = false;  // timeBeginPeriod(1): espera de ~1 ms para o ritmo, so neste processo (Windows 11)
   std::int64_t ultimoPedidoGlobalUs = -1'000'000'000;
 
   void Postar(std::function<void()> f) {
@@ -268,7 +279,9 @@ struct Enviador::Impl {
     }
     if (pausado) return;
     std::vector<PacoteAberto> pacotes;
-    std::uint8_t buf[TAM_MAX_DATAGRAMA];
+    std::vector<std::size_t> tamanhos;
+    std::vector<std::int64_t> horarios;
+    const int kbps = kbpsAlvo ? kbpsAlvo->load() : 6000;
     for (auto it = sessoes.begin(); it != sessoes.end();) {
       Sessao& s = it->second;
       auto atual = it++;
@@ -289,28 +302,51 @@ struct Enviador::Impl {
       if (r != ResultadoFragmentar::kOk) continue;
       s.quadro = numero;
       s.precisaKeyframe = false;
-      // Pacing: os pacotes do quadro espalhados em ~2 ms, em vez de rajada.
-      const std::int64_t passo = pacotes.size() > 1 ? kEspalharUs / static_cast<std::int64_t>(pacotes.size()) : 0;
-      const std::int64_t inicio = AgoraUs();
+      // Ritmo (ritmo.h): cada pacote entra na fila da sessao com a hora de sair; EnviarDevidos manda.
+      tamanhos.clear();
+      for (const PacoteAberto& p : pacotes) tamanhos.push_back(TAM_MIN_DATAGRAMA + p.payload.size());
+      s.ritmo.Planejar(agora, tamanhos, kbps, &horarios);
+      for (std::size_t i = 0; i < pacotes.size(); ++i) s.saida.push_back({horarios[i], std::move(pacotes[i])});
+      Contar([](ContagemRede& c, std::uint64_t) { ++c.quadros; });
+    }
+  }
+
+  // Manda os datagramas de video e FEC cuja hora chegou (ritmo.h). Devolve a hora do proximo, ou
+  // INT64_MAX sem nada na fila.
+  std::int64_t EnviarDevidos() {
+    std::int64_t proximo = INT64_MAX;
+    std::uint8_t buf[TAM_MAX_DATAGRAMA];
+    for (auto it = sessoes.begin(); it != sessoes.end();) {
+      Sessao& s = it->second;
+      auto atual = it++;
       std::uint64_t bytes = 0;
-      for (std::size_t i = 0; i < pacotes.size(); ++i) {
-        agora = AgoraUs();
-        if (pacotes[i].tipo == TIPO_VIDEO) s.reenvio.Guardar(pacotes[i], agora);
-        const std::size_t n = Selar(s, pacotes[i], buf, agora);
+      bool noLimite = false;
+      while (!s.saida.empty()) {
+        const std::int64_t agora = AgoraUs();
+        if (s.saida.front().quandoUs > agora) {
+          proximo = (std::min)(proximo, s.saida.front().quandoUs);
+          break;
+        }
+        const PacoteAberto& p = s.saida.front().p;
+        if (p.tipo == TIPO_VIDEO) s.reenvio.Guardar(p, agora);
+        const std::size_t n = Selar(s, p, buf, agora);
         if (n) {
           MandarCru(buf, n, s.destino, s.tamDestino, s.v6);
           bytes += n;
         }
-        const std::int64_t alvo = inicio + static_cast<std::int64_t>(i + 1) * passo;
-        while (passo > 0 && i + 1 < pacotes.size() && AgoraUs() < alvo) YieldProcessor();
+        s.saida.pop_front();
+        if (s.envio->NoLimite()) {
+          noLimite = true;
+          break;
+        }
       }
-      {
+      if (bytes) {
         std::lock_guard<std::mutex> t(mtx);
-        ++cont.quadros;
         cont.bytes += bytes;
       }
-      if (s.envio->NoLimite()) Terminar(atual, 4, true, AgoraUs());  // 4.6
+      if (noLimite) Terminar(atual, 4, true, AgoraUs());  // 4.6
     }
+    return proximo;
   }
 
   void Receber(SOCKET sock) {
@@ -465,7 +501,12 @@ struct Enviador::Impl {
       for (const auto& q : quadros) MandarQuadro(q);
       Receber(s4);
       Receber(s6);
-      const DWORD espera = Relogios();
+      const std::int64_t proximoVideo = EnviarDevidos();
+      DWORD espera = Relogios();
+      if (proximoVideo != INT64_MAX) {
+        const std::int64_t ms = (proximoVideo - AgoraUs() + kMs - 1) / kMs;
+        espera = (std::min)(espera, static_cast<DWORD>((std::max)(std::int64_t{0}, ms)));
+      }
       {
         std::lock_guard<std::mutex> t(mtx);
         cont.sessoes = static_cast<int>(sessoes.size());
@@ -533,6 +574,7 @@ Enviador::~Enviador() {
   if (s.ev6 != WSA_INVALID_EVENT) WSACloseEvent(s.ev6);
   if (s.acordar) CloseHandle(s.acordar);
   if (s.wsa) WSACleanup();
+  if (s.periodo) timeEndPeriod(1);
 }
 
 bool Enviador::Iniciar(std::string* erro) {
@@ -550,6 +592,9 @@ bool Enviador::Iniciar(std::string* erro) {
     return false;
   }
   s.acordar = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  // O ritmo espera de 1 em 1 ms entre os pacotes de um quadro; o padrao do Windows (15,6 ms) juntaria
+  // tudo em rajadas de novo.
+  s.periodo = timeBeginPeriod(1) == TIMERR_NOERROR;
   s.thread = std::thread([this] { impl_->Laco(); });
   return true;
 }

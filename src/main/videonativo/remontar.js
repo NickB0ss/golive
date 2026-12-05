@@ -33,7 +33,8 @@ const { TIPO, FLAG, MODO, MOTIVO_KEYFRAME } = C;
 
 function novosContadoresRemontagem() {
   return {
-    atrasados: 0, // regra 1
+    atrasados: 0, // regra 1 (so VIDEO)
+    fec_tardio: 0, // regra 1 para FEC: o do ultimo grupo chega depois do quadro inteiro, e e normal (P4.4)
     sem_referencia: 0, // regra 2
     duplicados: 0, // regra 4
     campo: 0, // regra 3 e recuperacao por FEC que nao fecha
@@ -204,7 +205,8 @@ class Remontador {
     for (;;) {
       // Regra 1: atrasado.
       if (this.U !== null && q <= this.U) {
-        this.contadores.atrasados++;
+        if (p.tipo === TIPO.FEC) this.contadores.fec_tardio++;
+        else this.contadores.atrasados++;
         return;
       }
       let e = this.montagem.get(q);

@@ -16,7 +16,8 @@
 //   - OLA a cada 250 ms ate o primeiro OLA de volta, depois a cada 1 s e na hora quando a pausa
 //     muda (5.6). Nada de VIDEO antes do OLA de volta; o primeiro quadro de cada sessao e keyframe.
 //   - Cada quadro do encoder vai a cada sessao ativa com numeracao propria, fragmentado com FEC
-//     (pacote.h) e espalhado em ~2 ms (pacing), guardado no BufferReenvio (reenvio.h).
+//     (pacote.h), posto para sair no ritmo da taxa alvo (ritmo.h) e guardado no BufferReenvio
+//     (reenvio.h) na hora de sair.
 //   - Sentido de volta verificado (tamanho, magia, versao, sessao, HMAC, VOLTA, sequencia):
 //     NACK -> reenvio; PEDIR_KEYFRAME -> keyframe no encoder (1 a cada 500 ms por sessao);
 //     RELATORIO -> linha de evento no stdout (o controle de taxa mora no main, taxa.js);

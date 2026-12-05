@@ -20,6 +20,8 @@
  * no meio da sessao) e, no main, com 5 s de silencio ou 5 s sem quadro desde a abertura (porta.js);
  * quem transmite, com o exe que nao sobe ou cai (gerente.js). Tile que estava no nativo e volta por
  * falha ganha um aviso discreto (`d.avisarNoTile`).
+ * P4.4: a cada DIAG_MS, quem assiste escreve `[diag] nativo-tela` por sessao com o que o decoder fez no
+ * intervalo (a linha `[diag] nativo-recepcao` do main diz o que chegou pela rede).
  * `d.ligado()` e a opcao "Video nativo" das Configuracoes (0.30.2, ligada por padrao): desligada, a
  * pessoa nao transmite pelo nativo e recusa as ofertas com "desligado" (fica so no WebRTC).
  *
@@ -38,13 +40,18 @@
   const MAX_QUADROS_SEM_DECODIFICAR = 300;
   // Fins que sao falha (e nao alguem parando): o tile que volta ao WebRTC por um deles ganha o aviso.
   const MOTIVOS_FALHA = new Set(['falha', 'silencio', 'limite']);
+  const DIAG_MS = 10000;
+  // Contadores do DecodificadorNativo na linha [diag], como delta do intervalo: nome na linha -> contador.
+  const CAMPOS_DIAG = [['recebidos', 'recebidos'], ['decodificados', 'decodificados'], ['na_tela', 'entregues'],
+    ['descartados', 'frames_descartados'], ['sem_referencia', 'sem_referencia'], ['fila_cheia', 'fila_cheia'],
+    ['erros', 'erros'], ['keyframes_pedidos', 'pedidos_keyframe']];
 
   /**
    * @param {{api:object, enviarSinal:(m:object) => void, meuId:() => string,
    *   tileIdFor:(peerId:string, kind:string) => string, streamWebrtc:(tileId:string) => any,
    *   mostrarNoTile:(tileId:string, stream:any) => void, criarDecodificador:(op:object) => any,
    *   criarStream:(tracks:any[]) => any, podeReceber:() => boolean, log?:(l:string) => void,
-   *   avisarNoTile?:(tileId:string, motivo:string) => void}} d
+   *   avisarNoTile?:(tileId:string, motivo:string) => void, agora?:() => number}} d
    */
   function criarSalaNativa(d) {
     const logger = { log: d.log || (() => {}) };
@@ -54,6 +61,7 @@
     const cobertos = new Set();
     const aoCobertura = d.aoCobertura || (() => {});
     const avisarNoTile = d.avisarNoTile || (() => {});
+    const agora = d.agora || (() => Date.now());
     function cobrir(peerId, sim) {
       const id = String(peerId);
       if (sim === cobertos.has(id)) return;
@@ -152,7 +160,8 @@
         },
       });
       recepcao.set(sessao, { origem: String(msg.origem), de: String(msg.from), tileId: d.tileIdFor(String(msg.origem),
-        'screen'), dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0 });
+        'screen'), dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0,
+        diag: { em: agora(), anterior: {} } });
       responder({ aceita: true, porta: r.porta });
     }
 
@@ -185,6 +194,16 @@
       if (avisar) d.enviarSinal({ type: 'nativo-fim', to: e.de, sessao, motivo });
     }
 
+    /** P4.4: linha [diag] da sessao a cada DIAG_MS (so quando chega quadro: pausada, nao escreve). */
+    function diag(sessao, e) {
+      const t = agora();
+      if (t - e.diag.em < DIAG_MS) return;
+      const c = e.dec.contadores;
+      const campos = CAMPOS_DIAG.map(([nome, k]) => `${nome}=${(c[k] || 0) - (e.diag.anterior[k] || 0)}`).join(' ');
+      logger.log(`[diag] nativo-tela: tile=${e.tileId} sessao=${sessao} ${campos}`);
+      e.diag = { em: t, anterior: { ...c } };
+    }
+
     /** A MessagePort dos quadros (uma por pagina). */
     function aoPorta(p) {
       porta = p;
@@ -193,6 +212,7 @@
         const e = q && recepcao.get(q.sessao);
         if (!e) return;
         e.dec.entregar(q);
+        diag(q.sessao, e);
         if (!e.ativo && e.dec.contadores.entregues > 0) ativar(e);
         // Nunca ficar sem imagem: decoder que erra em seguida, ~2 s de quadros sem nenhum na tela, ou,
         // ja no nativo, ~5 s de quadros sem nenhum decodificado, encerra a sessao e quem transmite
@@ -303,6 +323,9 @@
       encerrarRecepcoes, encerrarTudo,
       /** O video nativo ja chega a este espectador (o app mantem o WebRTC de video dele suspenso). */
       cobre: (peerId) => cobertos.has(String(peerId)),
+      /** O tile ja mostra o video nativo (do 1o quadro na tela ate o fim da sessao): o vigia de tela
+       * congelada do WebRTC deixa ele para os vigias do nativo (stallwatch.stallDemand). */
+      tileNoNativo: (tileId) => [...recepcao.values()].some((e) => e.ativo && e.tileId === String(tileId)),
       get enviando() { return envio.ativo; },
       get sessoesEnvio() { return new Map(envio.sessoes); },
       get sessoesRecepcao() { return new Map(recepcao); },

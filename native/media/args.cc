@@ -68,6 +68,10 @@ ResultadoArgs LerArgumentos(int argc, char** argv, Argumentos* out, std::string*
       if (argc != 2) return falha("--testar-annexb nao aceita outros argumentos");
       return ResultadoArgs::kTestarAnnexB;
     }
+    if (opt == "--testar-ritmo") {
+      if (argc != 2) return falha("--testar-ritmo nao aceita outros argumentos");
+      return ResultadoArgs::kTestarRitmo;
+    }
     if (opt == "--listar-monitores") {
       if (argc != 2) return falha("--listar-monitores nao aceita outros argumentos");
       return ResultadoArgs::kListarMonitores;

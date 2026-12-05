@@ -216,6 +216,42 @@ test('P2.7: depois do primeiro quadro, so OLA (tela parada) nao derruba a sessao
   }
 });
 
+test('P4.4: linha [diag] nativo-recepcao a cada 10 s por sessao, com o que chegou no intervalo', async () => {
+  let agora = 0;
+  const logs = [];
+  const quadros = [];
+  const porta = new PortaVideo({ agora: () => agora, agendar: () => null, log: (l) => logs.push(l),
+    aoQuadro: (sessao, q) => quadros.push(q) });
+  const numero = await porta.abrir({ portas: [0], host: '127.0.0.1' });
+  const chave = crypto.randomBytes(32);
+  porta.abrirSessao({ sessao: SESSAO, chave, origem: 'peer-a' });
+  const em = await emissor(chave);
+  try {
+    await olaEsperado(em, numero);
+    for (const p of fragmentarQuadro(crypto.randomBytes(3000), { quadro: 1, keyframe: true })) em.mandar(p, numero);
+    for (let i = 0; i < 50 && !quadros.length; i++) await pausa(5);
+    agora = 9999;
+    await olaEsperado(em, numero);
+    porta.tick();
+    assert.equal(logs.filter((l) => l.includes('nativo-recepcao')).length, 0);
+    agora = 10000;
+    porta.tick();
+    const linhas = logs.filter((l) => l.startsWith('[diag] nativo-recepcao:'));
+    assert.equal(linhas.length, 1);
+    assert.match(linhas[0], /sessao=\d+ de=peer-a quadros=1 /);
+    assert.match(linhas[0], /kbps=\d+ /);
+    assert.match(linhas[0], /vencidos=0 descartados=0 nacks=0 fec=0 fec_tardio=\d+ atrasados=0 keyframes_pedidos=0/);
+    // O intervalo seguinte conta do zero.
+    agora = 20000;
+    await olaEsperado(em, numero);
+    porta.tick();
+    assert.match(logs.filter((l) => l.startsWith('[diag] nativo-recepcao:'))[1], / quadros=0 /);
+  } finally {
+    porta.fechar();
+    em.fechar();
+  }
+});
+
 test('RELATORIO sai a cada 200 ms depois que ha endereco de volta', async () => {
   let agora = 0;
   const { porta, numero, em } = await montar({ agora: () => agora });
