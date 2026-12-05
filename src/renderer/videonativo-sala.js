@@ -323,6 +323,9 @@
       encerrarRecepcoes, encerrarTudo,
       /** O video nativo ja chega a este espectador (o app mantem o WebRTC de video dele suspenso). */
       cobre: (peerId) => cobertos.has(String(peerId)),
+      /** O tile ja mostra o video nativo (do 1o quadro na tela ate o fim da sessao): o vigia de tela
+       * congelada do WebRTC deixa ele para os vigias do nativo (stallwatch.stallDemand). */
+      tileNoNativo: (tileId) => [...recepcao.values()].some((e) => e.ativo && e.tileId === String(tileId)),
       get enviando() { return envio.ativo; },
       get sessoesEnvio() { return new Map(envio.sessoes); },
       get sessoesRecepcao() { return new Map(recepcao); },

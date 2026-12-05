@@ -26,6 +26,7 @@
 // stdout: so metricas, uma linha JSON por segundo. stderr: so avisos e erros.
 // Portavel (C++20 padrao); o que e do Windows fica atras de _WIN32.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -44,6 +45,7 @@
 #include "enviador.h"
 #include "metricas.h"
 #include "pacote_vetores.h"
+#include "ritmo.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -56,6 +58,14 @@ namespace {
 constexpr int kSaidaOk = 0;
 constexpr int kSaidaArgumentos = 2;
 constexpr int kSaidaSemDespejo = 8;
+
+// Tela parada: sem quadro novo da captura por este tempo, a ultima imagem e codificada de novo (~5 por
+// segundo), como o relay do WebRTC faz (src/renderer/screenrelay.js, REPETIR_MS). Sem isso o exe ficava
+// mudo, e o vigia de quem assiste (stallwatch.js: 6 s sem quadro exibido e sem RTP, com o video WebRTC
+// suspenso pelo nativo) via a tela "congelada" e pedia para refazer a conexao a cada 20 s (rodada de
+// 03/12/2026). Os quadros repetidos sao P quase vazios e ainda deixam o encoder refinar a imagem parada.
+constexpr auto kRepetir = std::chrono::milliseconds(200);
+constexpr int kEsperaMaxMs = 100;  // fatia maxima de espera por quadro: reage a `pipelineParar`
 
 void PrepararPlataforma() {
 #ifdef _WIN32
@@ -94,6 +104,8 @@ int main(int argc, char** argv) {
       return GerarVetores();
     case ResultadoArgs::kTestarAnnexB:
       return TestarAnnexB();
+    case ResultadoArgs::kTestarRitmo:
+      return TestarRitmo();
     case ResultadoArgs::kListarMonitores:
       PrepararPlataforma();
       EscreverLinha(ListarMonitoresJson());
@@ -172,7 +184,9 @@ int main(int argc, char** argv) {
 
   // Thread do pipeline: pega sempre o quadro mais novo da captura, e so se o
   // encoder pediu entrada converte e entrega. Os outros ficam para tras (contam
-  // em `descartados`): nunca acumula fila.
+  // em `descartados`): nunca acumula fila. O mais novo, porem, nunca se perde:
+  // recusado pelo encoder, ele fica pendente e o laco volta a pega-lo da captura
+  // ate o encoder aceitar (ou chegar outro mais novo).
   std::atomic<bool> pipelineParar{false};
 #ifdef _WIN32
   std::thread pipeline([&] {
@@ -189,16 +203,42 @@ int main(int argc, char** argv) {
           .count();
     };
     bool temSaida = false;  // ja houve Converter + Codificar: UltimaSaida e o tamanho do encoder valem
+    // O quadro `seq` chegou e o encoder nao o aceitou. Sem isto ele era descartado, e com a tela parada nao
+    // vem outro: o encoder recem-criado (primeiro quadro, troca de tamanho) so aceita entrada depois do
+    // primeiro pedido do MFT assincrono, entao quem abria o exe com a tela ja parada nao recebia imagem
+    // nenhuma (e caia no WebRTC em 5 s); e a ultima mudanca da tela, se chegasse com o encoder ocupado,
+    // nunca aparecia (a repeticao reenviava a imagem de antes dela).
+    bool pendente = false;
+    auto ultimoCodificado = std::chrono::steady_clock::now();
+    const auto aplicarKbps = [&] {
+      if (const int k = metricas.kbpsAlvo.load(); k != kbpsAplicado) {
+        codificador.DefinirKbps(k);
+        kbpsAplicado = k;
+      }
+    };
     while (!pipelineParar) {
-      if (!captura.PegarQuadro(seq, 100, &q)) {
-        // Tela parada (P2.7): o WGC so entrega quadro quando a imagem muda. Keyframe pedido sem quadro
-        // novo (sessao nova, perda, volta da pausa) recodifica a ultima imagem convertida; sem isso, quem
-        // entra com a tela parada nao recebe nada e cai no WebRTC em 5 s. O pedido ja vem limitado a um
-        // a cada 500 ms (enviador.cc), entao a tela parada custa no maximo 2 quadros por segundo.
-        if (temSaida && controle.keyframePedido.load() && codificador.AceitaEntrada()) {
-          controle.keyframePedido.store(false);
-          codificador.PedirKeyframe();
+      // Com imagem para repetir, espera no maximo ate a hora de repeti-la (minimo de 5 ms: o encoder que
+      // ainda nao aceita entrada nao vira laco ocupado); sem imagem, a fatia inteira.
+      const auto falta = std::chrono::duration_cast<std::chrono::milliseconds>(
+          ultimoCodificado + kRepetir - std::chrono::steady_clock::now());
+      const int esperaMs = temSaida ? static_cast<int>(std::clamp<long long>(falta.count(), 5, kEsperaMaxMs))
+                                    : kEsperaMaxMs;
+      // Com quadro pendente: espera ate 5 ms por um mais novo e, sem ele, pega de novo o pendente (o `seq`
+      // dele e o ultimo da captura, entao pedir "depois de seq - 1" o devolve na hora).
+      const bool veio = captura.PegarQuadro(seq, pendente ? 5 : esperaMs, &q) ||
+                        (pendente && captura.PegarQuadro(seq - 1, 0, &q));
+      if (!veio) {
+        // Tela parada (P2.7): o WGC so entrega quadro quando a imagem muda. A ultima imagem convertida e
+        // codificada de novo a cada kRepetir, e na hora quando ha keyframe pedido (sessao nova, perda,
+        // volta da pausa; o pedido ja vem limitado a um a cada 500 ms, enviador.cc): sem isso, quem
+        // entra com a tela parada nao recebe nada e cai no WebRTC em 5 s.
+        const auto agora = std::chrono::steady_clock::now();
+        const bool keyframe = controle.keyframePedido.load();
+        if (temSaida && (keyframe || agora - ultimoCodificado >= kRepetir) && codificador.AceitaEntrada()) {
+          if (controle.keyframePedido.exchange(false)) codificador.PedirKeyframe();
+          aplicarKbps();
           codificador.Codificar(conversor.UltimaSaida(), carimboAgora());
+          ultimoCodificado = agora;
         }
         continue;
       }
@@ -206,6 +246,7 @@ int main(int argc, char** argv) {
       int sl = 0, sa = 0;
       TamanhoDeSaida(q.largura, q.altura, args.altura, &sl, &sa);
       std::string erroEnc;
+      pendente = false;
       if (!codificador.Preparar(sl, sa, &erroEnc)) {
         temSaida = false;  // encoder sem o tamanho da ultima saida: nada a recodificar
         if (!avisouEncoder && !erroEnc.empty()) {
@@ -214,13 +255,11 @@ int main(int argc, char** argv) {
         }
       } else if (codificador.AceitaEntrada()) {
         if (controle.keyframePedido.exchange(false)) codificador.PedirKeyframe();
-        if (const int k = metricas.kbpsAlvo.load(); k != kbpsAplicado) {
-          codificador.DefinirKbps(k);
-          kbpsAplicado = k;
-        }
+        aplicarKbps();
         if (conversor.Converter(q.textura.Get(), q.largura, q.altura)) {
           // So depois de um Codificar aceito a ultima saida tem o tamanho do encoder atual.
           temSaida = codificador.Codificar(conversor.UltimaSaida(), carimboAgora());
+          ultimoCodificado = std::chrono::steady_clock::now();
         } else {
           temSaida = false;  // o encoder pode ja ter o tamanho novo, e a ultima saida e do velho
           if (!avisouConversao) {
@@ -228,6 +267,8 @@ int main(int argc, char** argv) {
             avisouConversao = true;
           }
         }
+      } else {
+        pendente = true;
       }
       q.textura.Reset();
       captura.SoltarQuadro();

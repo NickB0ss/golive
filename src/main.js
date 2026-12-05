@@ -239,6 +239,7 @@ const { removerMenuPadrao } = require('./main/menu');
 const { pararCapturasDe, criarLimpezaDaPagina, navegacaoDescartaPagina } = require('./main/limpezajanela');
 const { checkTcpPort } = require('./main/tcpcheck');
 const { createDiscovery } = require('./main/discovery');
+const { criarVigiaMemoria, INTERVALO_MS: MEMORIA_INTERVALO_MS } = require('./main/memdiag');
 const { resolveRoomPin, resolveRoomMesa } = require('./main/roomhost');
 const { setupAutoUpdater } = require('./main/updater');
 const { createBootUpdater } = require('./main/boot');
@@ -981,6 +982,14 @@ app.whenReady().then(() => {
   for (const evento of ['suspend', 'resume', 'lock-screen', 'unlock-screen', 'shutdown']) {
     powerMonitor.on(evento, () => logger.log(`powerMonitor: ${evento}`));
   }
+
+  // [diag] memoria por tipo de processo (src/main/memdiag.js): na sessao de 04/12/2026 o GoLive LAN.exe
+  // chegou a 22 GB e o log nao dizia qual processo nem desde quando.
+  const vigiaMemoria = criarVigiaMemoria({
+    listar: () => app.getAppMetrics(), log: (s) => logger.log(s), erro: (s) => logger.error(s),
+  });
+  vigiaMemoria.amostrar();
+  setInterval(() => vigiaMemoria.amostrar(), MEMORIA_INTERVALO_MS).unref();
 
   // Leitura PRECOCE do feature status. NAO tire conclusao dela.
   //

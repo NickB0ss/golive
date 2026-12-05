@@ -3508,6 +3508,8 @@
       paused: originPeer?.paused,
       live: originPeer?.live,
       inViewHold,
+      // Sem a conexao de entrada o audio (que vem pelo WebRTC) tambem sumiu: ai o vigia segue valendo.
+      nativo: hasInbound && salaNativa.tileNoNativo(tileId),
     });
     const inputKey = `${peerId}|${kind}`;
     const frames = demand.watched && hasInbound ? ui.grid.framesShown(tileId) : null;

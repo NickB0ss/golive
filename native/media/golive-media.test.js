@@ -75,6 +75,7 @@ test('argumentos invalidos saem com 2 e mensagem no stderr', (t) => {
     ['--fps', '0'], ['--fps', 'abc'], ['--kbps', '99'], ['--janela', 'xyz'], ['--monitor', '-1'],
     ['--janela', '123', '--monitor', '0'], ['--segundos'], ['--nada'], ['--prioridade-gpu', 'alta'],
     ['--altura', '100'], ['--altura', '5000'], ['--altura', 'x'], ['--quadro-nv12', ''], ['--testar-annexb', '--fps', '30'],
+    ['--testar-ritmo', '--fps', '30'],
   ];
   for (const args of casos) {
     const r = spawnSync(exe, args, { encoding: 'utf8', input: '' });
@@ -223,6 +224,13 @@ test('--testar-annexb: autoteste do Annex B (SPS/PPS na frente de IDR) passa', (
   assert.deepEqual(JSON.parse(linhas(r.stdout)[0]), { annexb: 'ok' });
 });
 
+test('--testar-ritmo: autoteste do planejador do ritmo de envio passa', (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  const r = spawnSync(exe, ['--testar-ritmo'], { encoding: 'utf8', input: '' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(linhas(r.stdout)[0]), { ritmo: 'ok' });
+});
+
 test('encode: --saida grava H.264 que comeca com SPS, PPS e IDR, e as metricas do encoder existem', async (t) => {
   if (!exe) return t.skip(SEM_BINARIO);
   if (!WIN) return t.skip('so no Windows');
@@ -256,4 +264,173 @@ test('encode: --saida grava H.264 que comeca com SPS, PPS e IDR, e as metricas d
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Janela animada das bancadas (tools/media-nativo/janela-animada.js) no Electron do projeto: devolve o
+// processo e o hwnd para o --janela. Sem o Electron, null (o teste e pulado).
+function electronOuNull() {
+  try {
+    return require('electron');
+  } catch {
+    return null;
+  }
+}
+
+async function abrirJanelaAnimada(electron, args) {
+  const readline = require('node:readline');
+  const janela = spawn(electron, [path.join(raiz, 'tools', 'media-nativo', 'janela-animada.js'), ...args],
+    { stdio: ['ignore', 'pipe', 'ignore'] });
+  const hwnd = await new Promise((resolve, reject) => {
+    readline.createInterface({ input: janela.stdout }).on('line', (l) => {
+      try {
+        const m = JSON.parse(l);
+        if (m.hwnd) resolve(m.hwnd);
+      } catch { /* outra saida do Electron */ }
+    });
+    janela.on('exit', () => reject(new Error('a janela de teste fechou antes de mostrar o hwnd')));
+    setTimeout(() => reject(new Error('a janela de teste nao abriu em 20 s')), 20000);
+  });
+  return { janela, hwnd };
+}
+
+// Tela parada (rodada de 03/12/2026): o WGC so entrega quadro quando a imagem muda. Sem quadro novo o exe
+// ficava mudo, o vigia de quem assiste (stallwatch.js, 6 s sem quadro exibido e sem RTP) via "congelou" e
+// pedia para refazer a conexao a cada 20 s. Como o relay do WebRTC (screenrelay.js, REPETIR_MS), o exe
+// recodifica a ultima imagem a cada ~200 ms: ~5 quadros/s com a tela parada.
+test('tela parada: o exe repete a ultima imagem (~5 quadros/s codificados sem quadro novo da captura)', async (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  if (!WIN) return t.skip('so no Windows');
+  const electron = electronOuNull();
+  if (!electron) return t.skip('sem o Electron para abrir a janela de teste');
+  // Anima 3 s e para (o exe so pega o primeiro quadro depois de criar o dispositivo, ~0,6 s ou mais com a
+  // maquina carregada); fecha sozinha se o teste cair no meio. Pequena, sem moldura e no canto (0,0): longe
+  // do cursor, que entra na captura e geraria quadro novo.
+  const { janela, hwnd } = await abrirJanelaAnimada(electron,
+    ['--parar', '3', '--fechar', '30', '--sem-moldura', '--tamanho', '320x180']);
+  try {
+    const filho = spawn(exe, ['--janela', hwnd, '--segundos', '8', '--fps', '60', '--kbps', '2000'],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    filho.stdout.on('data', (d) => { out += d; });
+    filho.stderr.on('data', (d) => { err += d; });
+    const codigo = await new Promise((resolve) => { filho.on('close', resolve); });
+    assert.equal(codigo, 0, err);
+    const ms = linhas(out).map((l) => JSON.parse(l));
+    const resumo = JSON.stringify(ms.map((m) => [m.t, m.captura, m.encode]));
+    // Sem imagem nenhuma ainda nao ha o que repetir: conta do segundo seguinte ao primeiro quadro.
+    const primeiro = ms.findIndex((m) => m.encode > 0);
+    assert.ok(primeiro >= 0, `nenhum quadro codificado: ${resumo}`);
+    // A janela para por volta do t=3. Depois disso, quadro novo da captura so vem do cursor (a captura
+    // inclui o cursor) passando por cima dela; nunca pode passar um segundo com menos de ~5 codificados.
+    const depois = ms.slice(primeiro + 1);
+    assert.ok(depois.filter((m) => m.captura <= 2).length >= 2, `a janela devia ter ficado parada: ${resumo}`);
+    assert.ok(depois.every((m) => m.encode >= 3), `tela parada sem repeticao: ${resumo}`);
+    // Sem quadro novo nenhum, so a repeticao: ~5 por segundo, nao a taxa cheia.
+    assert.ok(depois.filter((m) => m.captura === 0).every((m) => m.encode <= 7), `repeticao demais: ${resumo}`);
+  } finally {
+    janela.kill();
+  }
+});
+
+// Tela ja parada quando o exe abre (quem comeca a assistir uma tela parada): o WGC entrega um quadro so, logo
+// depois do StartCapture, e o encoder recem-criado ainda nao aceita entrada (o MFT assincrono so pede entrada
+// depois). Ate 04/12/2026 esse quadro era descartado: zero quadros codificados, e quem assistia caia no WebRTC
+// em 5 s. Agora ele fica pendente ate o encoder aceitar, e dai vale a repeticao de ~5 quadros/s.
+test('tela ja parada ao abrir: o unico quadro da captura e codificado e repetido', async (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  if (!WIN) return t.skip('so no Windows');
+  const electron = electronOuNull();
+  if (!electron) return t.skip('sem o Electron para abrir a janela de teste');
+  const { janela, hwnd } = await abrirJanelaAnimada(electron,
+    ['--parar', '0.5', '--fechar', '30', '--sem-moldura', '--tamanho', '320x180']);
+  try {
+    await new Promise((r) => { setTimeout(r, 3000); }); // parada ha ~2,5 s quando o exe abre
+    const filho = spawn(exe, ['--janela', hwnd, '--segundos', '4', '--fps', '60', '--kbps', '2000'],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    filho.stdout.on('data', (d) => { out += d; });
+    filho.stderr.on('data', (d) => { err += d; });
+    const codigo = await new Promise((resolve) => { filho.on('close', resolve); });
+    assert.equal(codigo, 0, err);
+    const ms = linhas(out).map((l) => JSON.parse(l));
+    const resumo = JSON.stringify(ms.map((m) => [m.t, m.captura, m.encode]));
+    // Com a suite inteira rodando outra janela pode passar por cima da de teste num segundo ou outro: a
+    // repeticao so e conferida nos segundos em que ela ficou parada, e eles tem de ser a maioria.
+    assert.ok(ms[0].captura <= 2, `a janela devia estar parada quando o exe abriu: ${resumo}`);
+    assert.ok(ms[0].encode >= 1, `o primeiro quadro nao foi codificado no 1o segundo: ${resumo}`);
+    const parados = ms.slice(1).filter((m) => m.captura <= 2);
+    assert.ok(parados.length >= 2, `a janela devia ter ficado parada: ${resumo}`);
+    assert.ok(parados.every((m) => m.encode >= 3), `tela parada sem repeticao: ${resumo}`);
+  } finally {
+    janela.kill();
+  }
+});
+
+// Ritmo do envio (rodada de 03/12/2026): cada quadro saia inteiro em ~2 ms. Um keyframe 1080p virava uma
+// rajada de ~1 Gbps, que estoura a fila do Wi-Fi ou do modem (Radmin pela internet): perda de 5-40 % mesmo
+// com a taxa no piso. O exe agora espalha os pacotes de cada quadro pela taxa alvo (com teto de tempo por
+// quadro, abaixo dos 100 ms que quem recebe espera um quadro incompleto, VENCIMENTO_QUADRO_MS).
+test('ritmo: keyframe espalhado (>= 30 ms) e nenhum quadro com mais de 60 ms do 1o ao ultimo pacote', async (t) => {
+  if (!exe) return t.skip(SEM_BINARIO);
+  if (!WIN) return t.skip('so no Windows');
+  const electron = electronOuNull();
+  if (!electron) return t.skip('sem o Electron para abrir a janela de teste');
+  const crypto = require('node:crypto');
+  const dgram = require('node:dgram');
+  const { PortaVideo } = require('../../src/main/videonativo/porta');
+  // Cada datagrama que chega: hora, tamanho, tipo (1 VIDEO, 2 FEC) e numero do quadro (cabecalho, 4.2).
+  const chegadas = [];
+  let inteiros = 0;
+  const porta = new PortaVideo({
+    criarSocket: (tipo) => {
+      const s = dgram.createSocket({ type: tipo });
+      s.on('message', (b) => chegadas.push({
+        em: performance.now(), n: b.length, tipo: b[3], quadro: b.readUInt32BE(16),
+      }));
+      return s;
+    },
+    aoQuadro: () => { inteiros += 1; },
+  });
+  const numero = await porta.abrir({ host: '127.0.0.1' });
+  const sessao = crypto.randomInt(1, 0xffffffff);
+  const chave = crypto.randomBytes(32);
+  porta.abrirSessao({ sessao, chave, origem: 'teste' });
+  // Ruido num quarto da janela: o keyframe fica grande (~50-150 KB), como o de um jogo.
+  const { janela, hwnd } = await abrirJanelaAnimada(electron, ['--ruido', '--tamanho', '1280x720', '--fechar', '40']);
+  try {
+    const filho = spawn(exe, ['--janela', hwnd, '--segundos', '6', '--fps', '60', '--kbps', '4000'],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    let err = '';
+    filho.stderr.on('data', (d) => { err += d; });
+    filho.stdout.resume();
+    filho.stdin.write(`${JSON.stringify({ cmd: 'sessao', sessao, chave: chave.toString('hex'),
+      destino: `127.0.0.1:${numero}`, fecN: 10 })}
+`);
+    const codigo = await new Promise((resolve) => { filho.on('close', resolve); });
+    assert.equal(codigo, 0, err);
+  } finally {
+    janela.kill();
+    porta.fechar();
+  }
+  const quadros = new Map();
+  for (const c of chegadas) {
+    if (c.tipo !== 1 && c.tipo !== 2) continue;
+    const q = quadros.get(c.quadro) || { bytes: 0, de: c.em, ate: c.em };
+    q.bytes += c.n;
+    q.ate = c.em;
+    quadros.set(c.quadro, q);
+  }
+  assert.ok(inteiros > 30, `poucos quadros inteiros: ${inteiros}`);
+  const lista = [...quadros.entries()].map(([quadro, q]) => ({
+    quadro, kb: Math.round(q.bytes / 1024), ms: +(q.ate - q.de).toFixed(1),
+  }));
+  const maior = lista.reduce((a, b) => (b.kb > a.kb ? b : a));
+  const resumo = JSON.stringify({ maior, maisLentos: [...lista].sort((a, b) => b.ms - a.ms).slice(0, 5) });
+  assert.ok(maior.kb >= 40, `o maior quadro devia ser um keyframe grande: ${resumo}`);
+  // A 4000 kbps o ritmo e ~10 Mbps: ~127 KB levariam ~100 ms, e o teto por quadro e 40 ms. Antes: ~9 ms
+  // (~114 Mbps, so o custo de selar e mandar cada pacote).
+  assert.ok(maior.ms >= 30, `keyframe em rajada: ${resumo}`);
+  assert.ok(lista.every((q) => q.ms <= 60), `quadro espalhado demais: ${resumo}`);
 });

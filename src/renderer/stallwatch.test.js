@@ -70,6 +70,17 @@ test('decisao pura so mede tile quando ha demanda, origem ao vivo e fora da care
   });
 });
 
+test('tile no video nativo nao e medido: tela parada nao vira reoferta do WebRTC (rodada de 03/12/2026)', () => {
+  // O nativo tem vigias proprios (porta.js, videonativo-sala.js) e refazer o WebRTC nao conserta o video
+  // nativo; com a tela parada o tile nao exibe quadro novo e o video WebRTC esta suspenso (RTP +0).
+  assert.deepEqual(stallDemand({ wanted: true, watching: true, paused: false, live: true, inViewHold: false,
+    nativo: true }), { watched: false, keepWaiting: false });
+  assert.deepEqual(stallDemand({ wanted: true, watching: true, paused: false, live: true, inViewHold: true,
+    nativo: true }), { watched: false, keepWaiting: false });
+  assert.deepEqual(stallDemand({ wanted: true, watching: true, paused: false, live: true, inViewHold: false,
+    nativo: false }), { watched: true, keepWaiting: false });
+});
+
 test('ocultacao curta pausa, mas nao zera, o relogio de espera por imagem', () => {
   const w = createStallWatch(OPTS);
   w.observe('k', { watched: true, frames: 8, now: 0 });

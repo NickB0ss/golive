@@ -16,8 +16,14 @@
   // Separa a elegibilidade da medicao para que pausa, fim de transmissao,
   // escolha explicita e carencia tenham uma regra unica e testavel. `live`
   // ausente vale como ao vivo para continuar compativel com peer antigo.
-  function stallDemand({ wanted, watching, paused, live, inViewHold }) {
-    const eligible = Boolean(wanted) && !paused && live !== false;
+  // `nativo`: o tile mostra o video nativo (videonativo-sala.js) por uma
+  // conexao WebRTC que existe. Ele nao e medido: o nativo tem vigias proprios
+  // (silencio na porta, decoder errando, quadros sem decodificar) que devolvem
+  // o tile ao WebRTC, e refazer o WebRTC nao conserta o video nativo. Com a
+  // tela parada o tile nao exibe quadro novo e o video WebRTC esta suspenso:
+  // medido, virava reoferta a cada 20 s (rodada de 03/12/2026).
+  function stallDemand({ wanted, watching, paused, live, inViewHold, nativo = false }) {
+    const eligible = Boolean(wanted) && !paused && live !== false && !nativo;
     return {
       watched: Boolean(watching) && eligible && !inViewHold,
       keepWaiting: Boolean(watching) && eligible && Boolean(inViewHold),

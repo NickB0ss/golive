@@ -156,6 +156,22 @@ test('recepcao: aceita, o tile troca para o video nativo no 1o quadro com o audi
   assert.deepEqual(chamadas.at(-1), ['fimRecepcao', 7, 'fim']);
 });
 
+test('tileNoNativo: so depois do 1o quadro na tela e ate o fim da sessao (o vigia do WebRTC deixa o tile)', async () => {
+  const { sala, decs } = montar();
+  assert.equal(sala.tileNoNativo('5'), false);
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });
+  const porta = { postMessage() {}, start() {} };
+  sala.aoPorta(porta);
+  porta.onmessage({ data: { sessao: 7, quadro: 1, keyframe: true, dados: new Uint8Array(4) } });
+  assert.equal(sala.tileNoNativo('5'), false); // sessao aberta, mas o tile ainda mostra o WebRTC
+  decs[0].contadores.entregues = 1;
+  porta.onmessage({ data: { sessao: 7, quadro: 2, keyframe: false, dados: new Uint8Array(4) } });
+  assert.equal(sala.tileNoNativo('5'), true);
+  assert.equal(sala.tileNoNativo('6'), false);
+  await sala.aoMensagem({ type: 'nativo-fim', from: '5', sessao: 7, motivo: 'fim' });
+  assert.equal(sala.tileNoNativo('5'), false);
+});
+
 test('recepcao: fim decidido no main (silencio) avisa quem transmite e nao chama o main de volta', async () => {
   const { sala, sinais, chamadas } = montar();
   await sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10, protocolo: 1 });

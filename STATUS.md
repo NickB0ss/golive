@@ -3,6 +3,17 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 04/12/2026 — versão 0.30.4: tela parada estável, envio sem rajada e memória no log
+
+Consertos da rodada grande de 04/12. Com a tela parada a imagem "parava e voltava": o exe não mandava
+quadro nenhum e o vigia de quem assiste refazia a conexão a cada 20 s. Agora o exe repete a última
+imagem ~5 vezes por segundo, o vigia não mexe no tile que está no nativo, e quem começa a assistir uma
+tela já parada recebe o primeiro quadro. Os pacotes de cada quadro saem no ritmo da taxa, e não mais
+numa rajada de ~2 ms que estourava a fila do Wi-Fi ou do modem. Quem assiste pelo nativo escreve
+linhas `[diag]` do que chegou e do que foi para a tela (P4.4). Numa sessão o GoLive chegou a 22 GB de
+memória sem reproduzir na bancada: o log agora tem `[diag] memoria` por processo, para a próxima vez
+dizer qual cresceu.
+
 ## 03/12/2026 — versão 0.30.3: o vídeo nativo volta sozinho quando falha
 
 Fecha o P2.7 em código: se o exe não sobe, se nenhum quadro chega em 5 s, se o decoder trava no meio

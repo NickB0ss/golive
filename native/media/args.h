@@ -36,7 +36,8 @@ struct Argumentos {
 // kGerarVetores: `--gerar-vetores` sozinho, modo de teste do pacote (pacote_vetores.h).
 // kListarMonitores: `--listar-monitores` sozinho (ver main.cc).
 // kTestarAnnexB: `--testar-annexb` sozinho, autoteste do annexb.cc.
-enum class ResultadoArgs { kOk, kAjuda, kErro, kGerarVetores, kListarMonitores, kTestarAnnexB };
+// kTestarRitmo: `--testar-ritmo` sozinho, autoteste do ritmo.cc.
+enum class ResultadoArgs { kOk, kAjuda, kErro, kGerarVetores, kListarMonitores, kTestarAnnexB, kTestarRitmo };
 
 // Preenche `out`. Em kErro, `erro` traz a mensagem para o stderr.
 ResultadoArgs LerArgumentos(int argc, char** argv, Argumentos* out, std::string* erro);
