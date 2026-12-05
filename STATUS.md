@@ -3,6 +3,25 @@
 Pra quem voltou ao projeto depois de um mês. Leitura de 30 segundos.
 Para o passo a passo de uso e a instalação, ver `README.md`.
 
+## 05/12/2026 — versão 0.30.5: diagnóstico de queda e log da sala
+
+Na primeira sessão com a 0.30.4 (este PC transmitindo para o gg, que hospedava) a sala caiu 18 vezes em
+20 min, num ciclo de ~40 s: a sala ficava muda, nem uma conexão TCP chegava à porta por ~10 s, e a rota
+do vídeo fugia da LAN para o caminho pelo roteador. O modo nativo não chegou a mandar nada (`sessoes=0/0`),
+porque a combinação dele passa pela mesma conexão. Só havia o log de um lado e sem IP, então não deu
+para dizer a causa. A 0.30.5 não conserta a queda; faz a próxima se explicar:
+
+- `[queda]`: a cada queda (de quem entra e, do lado de quem hospeda, de cada membro que cai ou volta),
+  ping, MAC (arp), porta da sala por TCP em +0/5/15/30 s, a interface usada, o perfil de cada rede
+  (Privada/Pública) e as regras de firewall "GoLive*". MAC mudando entre amostras gera aviso de IP repetido.
+- `[diag] main travou N ms`: o processo principal (onde roda a sala) parado por 1 s ou mais.
+- Log da sala: cada GoLive manda o próprio log pela sala e todos gravam o de todos em
+  `logs/sala/sala-<hora>.log`, cada linha com `[nome #id]`. O que se perde numa queda é reenviado na volta.
+
+Achado de passagem: neste PC as duas redes (Ethernet e Radmin) estão como Pública; a regra "GoLive"
+do app vale só para Privada/Domínio, e quem libera aqui é a regra que o Windows criou para o
+`golive lan.exe` em Pública.
+
 ## 04/12/2026 — versão 0.30.4: tela parada estável, envio sem rajada e memória no log
 
 Consertos da rodada grande de 04/12. Com a tela parada a imagem "parava e voltava": o exe não mandava

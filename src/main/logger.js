@@ -81,17 +81,29 @@ function setupLogger(opts = {}) {
     fd = null; // sem arquivo: o app roda igual, so sem rastro em disco
   }
 
+  // Quem mais quer cada linha (o log da sala, src/main/logsala.js). Um
+  // assinante que lance nao pode calar o log.
+  const assinantes = [];
+
   function write(level, args) {
     const line = `[${new Date().toISOString()}] [${level}] ${args.map(String).join(' ')}`;
     if (echo) {
       if (level === 'error') console.error(line);
       else console.log(line);
     }
-    if (fd === null) return;
-    try {
-      fs.writeSync(fd, line + '\n');
-    } catch {
-      // disco cheio, fd ja fechado, permissao -- ja ecoou no console acima
+    if (fd !== null) {
+      try {
+        fs.writeSync(fd, line + '\n');
+      } catch {
+        // disco cheio, fd ja fechado, permissao -- ja ecoou no console acima
+      }
+    }
+    for (const fn of assinantes) {
+      try {
+        fn(line);
+      } catch {
+        // o arquivo deste PC vem primeiro; o resto e extra
+      }
     }
   }
 
@@ -114,6 +126,10 @@ function setupLogger(opts = {}) {
     dir,
     log: (...args) => write('info', args),
     error: (...args) => write('error', args),
+    /** Recebe cada linha ja formatada, depois desta chamada. */
+    assinar: (fn) => {
+      if (typeof fn === 'function') assinantes.push(fn);
+    },
     close,
   };
 }

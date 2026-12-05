@@ -89,3 +89,18 @@ test('rotaciona pra no maximo MAX_FILES logs na pasta', () => {
   assert.ok(!logs.includes('golive-a.log')); // o mais antigo saiu
   logger.close();
 });
+
+test('assinar recebe cada linha ja formatada; assinante que lanca nao quebra o log', () => {
+  const dir = tmpDir();
+  const logger = setupLogger({ dir, echo: false });
+  const vistas = [];
+  logger.assinar(() => { throw new Error('assinante com defeito'); });
+  logger.assinar((linha) => vistas.push(linha));
+  logger.log('[queda]', 'ping=ok');
+  logger.error('falhou');
+  logger.close();
+  assert.equal(vistas.length, 2);
+  assert.match(vistas[0], /^\[\d{4}-\d\d-\d\dT[^\]]+\] \[info\] \[queda\] ping=ok$/);
+  assert.match(vistas[1], /\[error\] falhou$/);
+  assert.equal(fs.readFileSync(logger.path, 'utf8').split('\n').filter(Boolean).length, 2);
+});

@@ -247,6 +247,9 @@ const { createUpdatePolicy } = require('./main/update-policy');
 /** Politica que impede `downloaded` tardio do boot de instalar apos liberar. */
 const updatePolicy = createUpdatePolicy();
 const { setupLogger } = require('./main/logger');
+const { criarLogSala } = require('./main/logsala');
+const { criarDiagQueda, motivoDaQueda } = require('./main/quedadiag');
+const { criarVigiaTrava } = require('./main/travadiag');
 const { thumbnailDataUrl } = require('./main/thumbs');
 const { mergeSourceDisplays, boundsFor } = require('./main/overlay');
 const { friendlySourceNames } = require('./main/sourcename');
@@ -283,6 +286,23 @@ function lockNavigation(webContents, allowedUrl) {
 // implicita do Electron.
 const logger = setupLogger();
 aplicarFlagsChromium(app.commandLine, logger);
+
+// Log da sala (src/main/logsala.js): enquanto ha sala, cada linha deste log
+// tambem vai para logs/sala/ e para a fila que o renderer manda aos outros.
+const logSala = criarLogSala({ dir: logger.dir });
+logger.assinar((linha) => logSala.registrar(linha));
+
+// Diagnostico de queda (src/main/quedadiag.js): ping, MAC, porta, perfil de
+// rede e regras de firewall a cada queda da sala, dos dois lados.
+const diagQueda = criarDiagQueda({
+  exec: require('util').promisify(require('child_process').execFile),
+  checarTcp: (host, port) => checkTcpPort(host, port),
+  log: (s) => logger.log(s),
+});
+
+function ipLocal(ip) {
+  return typeof ip !== 'string' || ip.startsWith('127.') || ip === '::1';
+}
 
 // Prioridade de GPU/CPU dos processos do app enquanto ha video correndo (a
 // mesma regra do keep-awake). Sem isto, um jogo com a GPU em 99% deixa a
@@ -991,6 +1011,10 @@ app.whenReady().then(() => {
   vigiaMemoria.amostrar();
   setInterval(() => vigiaMemoria.amostrar(), MEMORIA_INTERVALO_MS).unref();
 
+  // [diag] main travou (src/main/travadiag.js): o servidor da sala roda neste
+  // processo; se ele para, os membros caem por silencio e o log daqui nao diz.
+  criarVigiaTrava({ log: (s) => logger.log(s) }).iniciar();
+
   // Leitura PRECOCE do feature status. NAO tire conclusao dela.
   //
   // Aqui estamos ~100ms depois do start e o processo de GPU ainda nao
@@ -1313,6 +1337,11 @@ ipcMain.handle('room:host', async (_event, {
       mesa: roomMesa,
       appVersion: app.getVersion(),
       log: (...a) => logger.log('[servidor]', ...a),
+      // Um membro caiu ou voltou: a mesma serie de diagnostico, do lado da sala.
+      onPeerDrop: ({ peerId, ip, motivo }) => {
+        if (ipLocal(ip)) return;
+        diagQueda.diagnosticar({ host: ip, motivo: `membro #${peerId} ${motivo === 'queda' ? 'caiu' : 'voltou'}` });
+      },
     }), {
       // Sucessor de migracao: a mesma porta da sala que caiu, que e onde os
       // sobreviventes o procuram direto (item B da auditoria 2026-09-18).
@@ -1449,6 +1478,27 @@ ipcMain.on('room:active', (event, active) => {
   if (event.sender !== win?.webContents || typeof active !== 'boolean') return;
   roomActive = active;
   updatePolicy.setRoomActive(roomActive);
+  logSala.ativar(roomActive);
+});
+
+// Log da sala (src/main/logsala.js), so da janela principal.
+ipcMain.handle('logsala:pegar', (event) => {
+  if (event.sender !== win?.webContents) return null;
+  return logSala.pegar();
+});
+ipcMain.on('logsala:gravar', (event, lote) => {
+  if (event.sender !== win?.webContents || !lote || typeof lote !== 'object') return;
+  logSala.gravarDeOutro(lote);
+});
+ipcMain.on('logsala:eu', (event, info) => {
+  if (event.sender !== win?.webContents || !info || typeof info !== 'object') return;
+  logSala.definirEu(info);
+});
+
+// A conexao com a sala caiu (src/renderer/app.js): diagnostico da rota ate ela.
+ipcMain.on('net:diag-queda', (event, info) => {
+  if (event.sender !== win?.webContents || !info || typeof info !== 'object') return;
+  diagQueda.diagnosticar({ host: info.host, port: info.port, motivo: motivoDaQueda(info) });
 });
 
 // P5: powerSaveBlocker enquanto ha video correndo. O renderer manda o

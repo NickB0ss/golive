@@ -126,6 +126,36 @@ const NATIVO_CHAVE_RE = /^[A-Za-z0-9+/]{43}=$/; // base64 de 32 bytes
 const NATIVO_RECUSA = new Set(['sessao', 'protocolo', 'sem-decoder', 'desligado']);
 const NATIVO_FIM = new Set(['fim', 'falha', 'webrtc', 'limite', 'silencio', 'substituida']);
 
+// Log da sala (0.30.5, src/main/logsala.js): cada membro manda as proprias
+// linhas de log e o servidor repassa para a sala, carimbando quem mandou.
+// Tetos por lote (cabem com folga no MAX_PAYLOAD_BYTES) e por segundo: o
+// cliente manda um lote a cada ~3 s, e alguns de uma vez so depois de uma
+// queda (o reenvio do que se perdeu).
+const MAX_LOG_PER_SECOND = 4;
+const LOG_MAX_LINHAS = 300;
+const LOG_MAX_LINHA = 2000;
+const LOG_MAX_CHARS = 128 * 1024;
+const LOG_SESSAO_RE = /^[0-9a-z]{4,32}$/i;
+
+/** Lote de log reconstruido campo a campo, ou null fora do formato. As linhas
+ * longas sao cortadas; quebras de linha ficam com quem grava. */
+function parseLog(msg) {
+  if (typeof msg.sessao !== 'string' || !LOG_SESSAO_RE.test(msg.sessao)) return null;
+  if (!Number.isInteger(msg.seq) || msg.seq < 0 || msg.seq > 0xffffffff) return null;
+  if (!Array.isArray(msg.linhas) || msg.linhas.length === 0 || msg.linhas.length > LOG_MAX_LINHAS) return null;
+  let total = 0;
+  const linhas = [];
+  for (const linha of msg.linhas) {
+    if (typeof linha !== 'string') return null;
+    const cortada = linha.slice(0, LOG_MAX_LINHA);
+    total += cortada.length;
+    if (total > LOG_MAX_CHARS) return null;
+    linhas.push(cortada);
+  }
+  const perdidas = Number.isInteger(msg.perdidas) && msg.perdidas >= 0 && msg.perdidas <= 1e9 ? msg.perdidas : 0;
+  return { sessao: msg.sessao, seq: msg.seq, linhas, perdidas };
+}
+
 /**
  * Campos de uma mensagem nativo-* reconstruidos um a um (nada arbitrario viaja junto), ou null se
  * algum estiver fora do formato. `to`, `from` e `endereco` ficam com quem chama.
@@ -686,8 +716,13 @@ function normalizeRoomName(raw) {
  * `maxBufferedBytes`: teto da fila de envio de cada socket (S-01).
  * `joinTimeoutMs`: prazo de uma conexao nova pra mandar o 'join' (S-04).
  * `maxPendingPerIp`: conexoes sem join de um mesmo IP (S-04; os testes, que
- * vem todos do loopback, sobem quando precisam de muitas). */
-function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, resumeGraceMs = 20000, pin = null, ownerToken = null, appVersion = null, log: logSink = consoleLog, roomId, roomName = null, initialTransferredTo = null, initialBans, initialChatHistory, initialMesa, mesaGrabMs = mesaModel.GRAB_MS, mesa = true, closeGraceMs = CLOSE_GRACE_MS, maxBufferedBytes = MAX_BUFFERED_BYTES, joinTimeoutMs = JOIN_TIMEOUT_MS, maxPendingPerIp = MAX_PENDING_PER_IP }) {
+ * vem todos do loopback, sobem quando precisam de muitas).
+ * `onPeerDrop`: `({ peerId, ip, motivo })` quando um membro cai sem frame de
+ * close (motivo 'queda') e quando ele volta pela retomada ('retomada'). E o
+ * gancho do diagnostico de queda de quem hospeda (src/main/quedadiag.js); o
+ * IP vai so para ele, nunca para o `log` acima. Um gancho que lance nao
+ * derruba a sala. */
+function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, resumeGraceMs = 20000, pin = null, ownerToken = null, appVersion = null, log: logSink = consoleLog, roomId, roomName = null, initialTransferredTo = null, initialBans, initialChatHistory, initialMesa, mesaGrabMs = mesaModel.GRAB_MS, mesa = true, closeGraceMs = CLOSE_GRACE_MS, maxBufferedBytes = MAX_BUFFERED_BYTES, joinTimeoutMs = JOIN_TIMEOUT_MS, maxPendingPerIp = MAX_PENDING_PER_IP, onPeerDrop = null }) {
   const mesaEnabled = mesa !== false;
   if (pin != null && String(pin) !== '' && !/^\d{6}$/.test(String(pin))) {
     return Promise.reject(new Error('PIN da sala deve ter exatamente 6 dígitos.'));
@@ -775,6 +810,16 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
     const reactionLimiters = new Map(); // peerId -> limiter, rajada 5, 1 / 300ms
     const reofferLimiters = new Map(); // peerId -> limiter, 2 reofertas/s
     const nativoLimiters = new Map(); // peerId -> limiter, 10 nativo-* /s
+    const logLimiters = new Map(); // peerId -> limiter, MAX_LOG_PER_SECOND lotes de log /s
+
+    function avisarQueda(peerId, address, motivo) {
+      if (typeof onPeerDrop !== 'function') return;
+      try {
+        onPeerDrop({ peerId, ip: normalizeRemoteIp(address), motivo });
+      } catch (err) {
+        log(`onPeerDrop lancou: ${err?.name || 'Error'}`);
+      }
+    }
     const annotateSyncLimiters = new Map(); // peerId -> limiter, snapshots sao caros
     const pinFailures = createPinFailureLimiter();
     // 'watchers' e reenviado pra sala inteira com os avatares (data URL de
@@ -1456,6 +1501,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
       if (!peer || peer._suspendedAt) return;
       peer._suspendedAt = Date.now();
       log(`suspenso #${peerId} (code=${code})`);
+      avisarQueda(peerId, peer.address, 'queda');
       peer._resumeTimer = setTimeout(() => {
         // A retomada troca o socket e limpa o timer. Esta identidade impede
         // que um timeout velho tire quem ja voltou para a sala.
@@ -1506,6 +1552,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
       reactionLimiters.delete(peerId);
       reofferLimiters.delete(peerId);
       nativoLimiters.delete(peerId);
+      logLimiters.delete(peerId);
       watchersLimiters.delete(peerId);
       mesaLimiters.delete(peerId);
       log(`- ${logName(me.name)} (#${peerId}) saiu da sala ${logName(me.room)} (${why})`);
@@ -1785,6 +1832,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
                 reactionLimiters.delete(resumedId);
                 reofferLimiters.delete(resumedId);
                 nativoLimiters.delete(resumedId);
+                logLimiters.delete(resumedId);
                 watchersLimiters.delete(resumedId);
                 mesaLimiters.delete(resumedId);
                 // O que foi para o socket morto se perdeu (seq com buraco).
@@ -1797,6 +1845,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
                 ws.peerId = resumedId;
                 const elapsed = suspendedAt == null ? 0 : Math.max(0, Date.now() - suspendedAt);
                 log(`retomado #${resumedId} apos ${elapsed} ms`);
+                avisarQueda(resumedId, remoteAddress, 'retomada');
                 const resumedSecret = rotateMigrationSecret(room);
                 send(ws, {
                   type: 'welcome', id: resumedId, owner: resumedPeer.owner, peers: roomPeers(room, resumedId),
@@ -2016,6 +2065,18 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
                 saida.endereco = endereco;
               }
               send(target.ws, saida);
+              break;
+            }
+
+            case 'log': {
+              const me = peers.get(peerId);
+              if (!me) return;
+              const limiter = logLimiters.get(peerId) || createRateLimiter({ limit: MAX_LOG_PER_SECOND, windowMs: 1000 });
+              logLimiters.set(peerId, limiter);
+              if (!limiter.hit(Date.now())) return;
+              const lote = parseLog(msg);
+              if (!lote) return;
+              broadcastToRoom(me.room, peerId, { type: 'log', from: peerId, nome: me.name, ...lote });
               break;
             }
 
@@ -2550,6 +2611,7 @@ function createSignalingServer({ port, heartbeatMs = 25000, livenessMs = 5000, r
 
 module.exports = {
   createSignalingServer,
+  parseLog,
   createRateLimiter,
   createProbeLimiter,
   createPinFailureLimiter,

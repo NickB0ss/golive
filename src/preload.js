@@ -31,6 +31,19 @@ contextBridge.exposeInMainWorld('golive', {
   /** Informa ao main se a janela esta dentro de uma sala. */
   setRoomActive: (active) => ipcRenderer.send('room:active', active),
 
+  /** Log da sala (src/main/logsala.js): `pegar` devolve o proximo lote das
+   * linhas deste PC para mandar; `gravar` escreve o lote que chegou de outro
+   * membro; `eu` informa nome e id deste PC na sala. */
+  logSala: {
+    pegar: () => ipcRenderer.invoke('logsala:pegar'),
+    gravar: (lote) => ipcRenderer.send('logsala:gravar', lote),
+    eu: (info) => ipcRenderer.send('logsala:eu', info),
+  },
+
+  /** A conexao com a sala caiu: o main roda a serie de diagnostico
+   * (src/main/quedadiag.js) ate { host, port }. */
+  diagQueda: (info) => ipcRenderer.send('net:diag-queda', info),
+
   /** Informa ao main o estado que decide o powerSaveBlocker (P5): dentro da
    * sala, transmitindo, assistindo algum tile. O main decide (shouldKeepAwake
    * em src/main/awake.js) e liga/desliga o bloqueio de suspensao. */
