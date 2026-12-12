@@ -266,6 +266,19 @@
     return true;
   }
 
+  // O app.js escuta isto pra manter o tile espiado como "assistindo" mesmo
+  // com a janela principal coberta (outro programa em tela cheia): sem isso
+  // o view-state ia watching=false, quem transmite soltava o encoder e o
+  // Espiar -- que fica por cima de tudo -- congelava no ultimo quadro.
+  let spyChangeHandler = null;
+  function notifySpyChange() {
+    try {
+      spyChangeHandler?.(spyState.tileId());
+    } catch (err) {
+      console.error('espiar: aviso de troca falhou:', err);
+    }
+  }
+
   function openSpyWindow(tileId) {
     spyState.open(tileId);
     if (!spyWin || spyWin.closed) spyWin = window.open('espiar.html', 'golive-espiar');
@@ -274,17 +287,20 @@
       return;
     }
     if (!updateSpyWindow()) spyWin.addEventListener('load', updateSpyWindow, { once: true });
+    notifySpyChange();
   }
 
   function closeSpyWindow(tileId) {
     if (!spyState.closeFor(tileId)) return;
     if (spyWin && !spyWin.closed) spyWin.close();
     spyWin = null;
+    notifySpyChange();
   }
 
   root.GoLive.__espiarClosed = (tileId) => {
-    spyState.closed(tileId);
+    const fechou = spyState.closed(tileId);
     spyWin = null;
+    if (fechou) notifySpyChange();
   };
   window.golive.onSpyBack?.(() => {
     const tile = document.getElementById(`tile-${spyState.tileId()}`);
@@ -5758,6 +5774,8 @@
       showTile, removeTile, setPainting, setWatchers, setPaused, setWatched, forgetWatched,
       refreshWatchGates: redesenharPortoesAssistir, onWatchIntent: setWatchIntentHandler, framesShown,
       setHealthChip, setStallNote,
+      spiedTileId: () => spyState.tileId(),
+      onSpyChange: (handler) => { spyChangeHandler = handler; },
       element: () => gridEl,
       tileEl: (id) => document.getElementById(`tile-${id}`),
       returnTile,

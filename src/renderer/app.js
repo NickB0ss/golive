@@ -139,6 +139,22 @@
   const { encodediag } = window.GoLive;
   const { leaderloss } = window.GoLive;
 
+  // Log da sala (0.30.5, src/renderer/logsala.js e src/main/logsala.js): o
+  // log deste PC vai para a sala a cada LOG_SALA_MS, so com a sessao ja
+  // aceita (welcome) e o socket aberto. Fora disso as linhas esperam na fila
+  // do main; o que foi mandado pouco antes de uma queda volta a ser mandado
+  // no welcome seguinte.
+  const LOG_SALA_MS = 3000;
+  const envioLogSala = window.GoLive.logsala.criarEnvioLog({
+    pegar: () => window.golive.logSala?.pegar?.(),
+    enviar: (msg) => {
+      if (currentSession?.sig?.isOpen()) currentSession.sig.send(msg);
+    },
+  });
+  setInterval(() => {
+    if (currentSession?.welcomed && currentSession.sig?.isOpen()) envioLogSala.tick();
+  }, LOG_SALA_MS);
+
   // Topologia da arvore de retransmissao (F2), por kind -- so significativa
   // quando ESTA sessao e a origem daquele kind (localStream/cameraStream
   // existe). epoch so sobe quando a topologia REALMENTE muda (ver
@@ -2545,6 +2561,19 @@
           console.error(`[signaling] conexao fechada: code=${detail?.code} reason="${detail?.reason}" wasClean=${detail?.wasClean}`);
 
           const abnormal = detail?.code === 1006 || detail?.wasClean === false;
+          // Diagnostico da rota ate a sala (src/main/quedadiag.js): so na queda
+          // de uma conexao que chegou a abrir, nao em cada tentativa da escada.
+          if (abnormal && session.opened) {
+            const alvo = leaderloss.hostPortOf(url);
+            if (alvo) {
+              window.golive.diagQueda?.({
+                host: alvo.host,
+                port: alvo.port,
+                motivo: detail?.reason === 'silence' ? 'silencio' : 'queda',
+                code: detail?.code,
+              });
+            }
+          }
           // Desistir da escada: ou ela acabou, ou a porta da sala recusou
           // duas vezes seguidas (o app do lider morreu; ver leaderloss.js).
           const inLadder = abnormal && (session.opened || attempts > 0);
@@ -3298,6 +3327,14 @@
     return visibilityHold.current();
   }
 
+  /** O tile aberto na janela Espiar continua sendo assistido mesmo com a
+   * janela principal coberta: o Espiar fica por cima de tudo (ate de video
+   * em tela cheia no navegador), e com watching=false quem transmite soltava
+   * o encoder -- a imagem congelava no ultimo quadro. */
+  function tileAssistido(tileId) {
+    return isAppWatching() || ui.grid.spiedTileId?.() === tileId;
+  }
+
   const relayRetry = stallwatch.createRelayRetry();
   const pendingTrees = broadcastguards.createPendingTrees();
   const lastViewStateSent = new Map(); // `${peer}|${kind}` -> ultimo valor logado
@@ -3504,7 +3541,7 @@
     const inViewHold = visibilityHold.pending();
     const demand = stallwatch.stallDemand({
       wanted: querendo,
-      watching: isAppWatching(),
+      watching: tileAssistido(tileId),
       paused: originPeer?.paused,
       live: originPeer?.live,
       inViewHold,
@@ -3856,6 +3893,9 @@
         roomDropAt = null;
         myId = msg.id;
         joinedAtMs = Date.now();
+        session.welcomed = true;
+        window.golive.logSala?.eu?.({ nome: cfg.name || '', id: msg.id });
+        envioLogSala.reconectou();
         session.bootstrapExistingShare = migratedRoom && Boolean(localStream);
         // "host" = este PC roda o servidor da sala; "dono" = quem manda
         // agora (muda com a lideranca passada). O id e o de conexao, que
@@ -4335,6 +4375,13 @@
       // Reacao rapida: livre no tile (nenhuma permissao), so pede permissao
       // pra aparecer na tela REAL de quem transmite (mesma checagem de
       // `pushToFxOverlay`, mesma logica de `pushToAnnotOverlay`).
+      // Log da sala: lote de outro membro, para o arquivo da sala deste PC.
+      case 'log': {
+        window.golive.logSala?.gravar?.({
+          de: msg.from, nome: msg.nome, sessao: msg.sessao, seq: msg.seq, linhas: msg.linhas, perdidas: msg.perdidas,
+        });
+        break;
+      }
       case 'reaction': {
         if (!reactionAllowedForSurface(msg.surface)) break;
         ui.reactions.apply(msg.surface, msg.from, msg.emoji);
@@ -6336,7 +6383,8 @@
       // Um relay que nao esta assistindo continua RECEBENDO: cortar aqui
       // cortaria junto os filhos que estao. E o mesmo motivo de a janela
       // minimizada nao poder cortar -- so que agora vale pra duas causas.
-      const watching = (isAppWatching() && querendo) || Boolean(anyFolhaWatching);
+      const tileId = baseKind === 'camera' ? `cam-${origem}` : String(origem);
+      const watching = (tileAssistido(tileId) && querendo) || Boolean(anyFolhaWatching);
       // `watching` e sobre o ENCODER (mantenha mandando, alguem atras de mim
       // precisa). `looking` e sobre MEUS OLHOS. Eram a mesma coisa enquanto o
       // unico motivo de parar era minimizar a janela; deixaram de ser quando
@@ -6352,7 +6400,7 @@
       // pelo broadcastWatchers todo o flapping que a carencia tirou do
       // encode. A lista de "quem esta assistindo" fica ate 2,5 s velha, e
       // isso e barato perto de uma tela preta.
-      const looking = isAppWatching() && querendo;
+      const looking = tileAssistido(tileId) && querendo;
       const vsValor = `${watching}/${looking}`;
       if (lastViewStateSent.get(vsChave) !== vsValor) {
         lastViewStateSent.set(vsChave, vsValor);
@@ -6406,6 +6454,8 @@
   });
 
   document.addEventListener('visibilitychange', onVisibilityChanged);
+  // Abrir/fechar o Espiar muda o que conta como assistido (tileAssistido).
+  ui.grid.onSpyChange?.(() => broadcastViewState());
   window.golive.onWindowVisibilityChange?.((visible) => {
     windowVisible = visible;
     onVisibilityChanged();

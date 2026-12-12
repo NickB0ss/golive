@@ -92,7 +92,7 @@ test('broadcast real nao renova saude RX da PC anterior enquanto reconexao retor
     framesDecoded: frames, packetsReceived: frames, packetsLost: 0, freezeCount: 0 }];
   const messages = [];
   Object.assign(ctx, { lastViewStateSent: new Map(), folhaAssistindo: () => false,
-    wantsMedia: () => true, isAppWatching: () => true, mesaView: null,
+    wantsMedia: () => true, isAppWatching: () => true, tileAssistido: () => true, mesaView: null,
     tetoRecebido: { larguraEscolhida: () => null, combinar: () => null },
     encodeHealthForInput: () => null, relayLoad: () => 0, console: { info() {} },
   });
@@ -123,7 +123,7 @@ test('broadcast durante o getStats RX da mesma PC nao apaga a saude valida', asy
       framesDecoded: frames, packetsReceived: frames, packetsLost: 0, freezeCount: 0 }];
   };
   Object.assign(ctx, { lastViewStateSent: new Map(), folhaAssistindo: () => false,
-    wantsMedia: () => true, isAppWatching: () => true, mesaView: null,
+    wantsMedia: () => true, isAppWatching: () => true, tileAssistido: () => true, mesaView: null,
     tetoRecebido: { larguraEscolhida: () => null, combinar: () => null },
     encodeHealthForInput: () => null, relayLoad: () => 0, console: { info() {} },
   });
