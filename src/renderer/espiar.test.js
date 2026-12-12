@@ -2,22 +2,39 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createSpyState } = require('./espiar');
+const { createSpyState, SPY_MAX } = require('./espiar');
 
-test('estado de espiar abre um tile e troca o conteudo sem criar outro estado', () => {
+// Uma janela Espiar por tile (relato de 12/2026: nao dava para espiar mais de uma tela -- abrir a
+// segunda trocava a primeira).
+test('estado de espiar: cada tile abre a sua janela, e abrir de novo so foca a dele', () => {
   const state = createSpyState();
-  assert.deepEqual(state.open('peer-1'), { action: 'open', tileId: 'peer-1' });
-  assert.deepEqual(state.open('peer-2'), { action: 'replace', tileId: 'peer-2' });
-  assert.equal(state.tileId(), 'peer-2');
+  assert.deepEqual(state.open('peer-1'), { action: 'open', tileId: 'peer-1', evicted: null });
+  assert.deepEqual(state.open('peer-2'), { action: 'open', tileId: 'peer-2', evicted: null });
+  assert.deepEqual(state.open('peer-1'), { action: 'focus', tileId: 'peer-1', evicted: null });
+  assert.deepEqual(state.tileIds(), ['peer-1', 'peer-2']);
+  assert.equal(state.has('peer-2'), true);
+  assert.equal(state.has('peer-3'), false);
+  assert.equal(state.tileId(), 'peer-2', 'tileId() e a aberta por ultimo');
 });
 
-test('estado de espiar so fecha para o tile que esta aberto', () => {
+test('estado de espiar: passou do limite, a janela mais antiga da lugar a nova', () => {
+  assert.equal(SPY_MAX, 4);
+  const state = createSpyState({ max: 2 });
+  state.open('a');
+  state.open('b');
+  assert.deepEqual(state.open('c'), { action: 'open', tileId: 'c', evicted: 'a' });
+  assert.deepEqual(state.tileIds(), ['b', 'c']);
+});
+
+test('estado de espiar so fecha o tile pedido', () => {
   const state = createSpyState();
   state.open('peer-1');
-  assert.equal(state.closeFor('peer-2'), false);
+  state.open('peer-2');
+  assert.equal(state.closeFor('peer-3'), false);
+  assert.equal(state.closeFor('peer-2'), true);
+  assert.deepEqual(state.tileIds(), ['peer-1']);
   assert.equal(state.tileId(), 'peer-1');
-  assert.equal(state.closeFor('peer-1'), true);
-  assert.equal(state.tileId(), null);
+  assert.equal(state.closeFor('peer-2'), false);
 });
 
 test('estado de espiar fecha quando a janela filha avisa que acabou', () => {
@@ -25,6 +42,7 @@ test('estado de espiar fecha quando a janela filha avisa que acabou', () => {
   state.open('peer-1');
   assert.equal(state.closed('peer-2'), false);
   assert.equal(state.closed('peer-1'), true);
+  assert.equal(state.has('peer-1'), false);
   assert.equal(state.tileId(), null);
 });
 

@@ -299,7 +299,17 @@
   let swapEpoch = 0;
   let currentSourceId = null;
   let currentShareSound = false;
-  let currentIncludeDiscord = false;
+  // O que o usuario pediu, separado do que esta saindo (currentShareSound). A caixa de som da troca de fonte vem
+  // travada; seguindo o estado, uma fonte sem som no meio do caminho tirava o som de todas as trocas
+  // seguintes, e ele so voltava reiniciando a transmissao (H-A6).
+  let somPedido = false;
+  let discordPedido = false;
+  // Problema de som ja avisado no inicio ou na ultima troca, como 'status:issues' do ciclo de captura (ex.:
+  // 'unavailable:base-refused'). Com o som pedido, cada troca tenta de novo; sem o addon, o mesmo aviso saia a
+  // cada troca (rodada 6 do Codex). O som que volta a funcionar limpa (rodada 7).
+  let avisoSomSemFonte = null;
+  // Capturas de som de fontes anteriores esperando os senders irem para a nova (aposentarAudioAntigo).
+  const aposentadoriasPendentes = new Set();
   let cameraStream = null;
   let cameraStarting = false; // in-flight latch: true while startCamera() is mid-flight
   // Sobe a cada teardown de midia. startCamera guarda o valor de quando
@@ -416,6 +426,34 @@
   // taxa da janela (freezeCount e cumulativo).
   const rxPrevSample = rxstats.createTracker();
   const RX_HEALTH_TTL_MS = 6000;
+  // Audio recebido por entrada (logs de 12/2026): a amostra anterior por PC (conexao nova recomeca), o
+  // ultimo aviso, e um numero curto por PC pra o log dizer QUAL geracao de conexao perdeu o som.
+  const rxAudioPrev = new WeakMap(); // pc -> Map(rxKey -> amostra de readAudioReport)
+  const rxAudioAviso = new Map(); // rxKey -> instante do ultimo aviso (ms)
+  const pcNumero = new WeakMap();
+  let proximoPcNumero = 1;
+  const RX_AUDIO_AVISO_MS = 10000;
+  const RX_AUDIO_INVENTADO_PCT = 5;
+
+  // Uma linha quando o audio de uma entrada falhou na janela (~2 s, refreshStallTransport): RTP parado,
+  // ou mais de 5 % do que tocou inventado pelo NetEq (pacote que nao chegou a tempo). No maximo uma a
+  // cada 10 s por entrada, com o estado da PC.
+  function logAudioRecebido(rxKey, pc, peerId, kind, sample) {
+    if (!pcNumero.has(pc)) pcNumero.set(pc, proximoPcNumero++);
+    let porEntrada = rxAudioPrev.get(pc);
+    if (!porEntrada) rxAudioPrev.set(pc, porEntrada = new Map());
+    const janela = rxstats.audioWindow(sample, porEntrada.get(rxKey));
+    porEntrada.set(rxKey, sample);
+    if (!janela || (!janela.rtpParado && janela.concealedPct < RX_AUDIO_INVENTADO_PCT)) return;
+    const agora = Date.now();
+    const ultimo = rxAudioAviso.get(rxKey);
+    if (ultimo !== undefined && agora - ultimo < RX_AUDIO_AVISO_MS) return;
+    rxAudioAviso.set(rxKey, agora);
+    const estado = pc.connectionState ? `, ${pc.connectionState}` : '';
+    console.warn(`[diag] audio recebido de #${peerId} ${kind} (pc ${pcNumero.get(pc)}${estado}): `
+      + `${Math.round(janela.concealedPct)}% inventado (${Math.round(janela.silentPct)}% silencio), `
+      + `${janela.eventos} buraco(s)${janela.rtpParado ? ', RTP parado' : ''}`);
+  }
   // Saude local so pertence a PC que a produziu. Reconexao ou falta de
   // medida valida nao podem renovar a amostra anterior no view-state.
   function receiveHealthForInput(activeMesh, peerId, kind) {
@@ -562,13 +600,18 @@
       && typeof window.MediaStreamTrackGenerator === 'function',
     // O video nativo chegou (ou parou de chegar) a um espectador: suspende ou religa o video WebRTC
     // dele, pelo mesmo caminho da pausa (0.30.1: os dois juntos dobravam a banda).
-    aoCobertura: (peerId, cobre) => {
+    // O relay dele na arvore tambem: um relay coberto so dispensa o WebRTC enquanto todos os filhos
+    // recebem o nativo (telaLiberadaPara).
+    aoCobertura: (peerId) => {
       const session = currentSession;
       if (!session || !localStream) return;
-      const wanted = !cobre && !sharePaused;
-      if (session.mesh.setPeerDemand(peerId, 'screen', wanted, trackForKind('screen'))) {
-        reapplyAudienceQuality();
-        console.info(`[nativo] video WebRTC de #${peerId}: ${wanted ? 'religado' : 'suspenso'}`);
+      const pai = paiNaArvore('screen', peerId);
+      for (const id of pai == null ? [peerId] : [peerId, String(pai)]) {
+        const wanted = demandaDaTela(session, id);
+        if (session.mesh.setPeerDemand(id, 'screen', wanted, trackForKind('screen'))) {
+          reapplyAudienceQuality();
+          console.info(`[nativo] video WebRTC de #${id}: ${wanted ? 'religado' : 'suspenso'}`);
+        }
       }
     },
     // P2.7: o tile voltou ao WebRTC por falha do nativo; o updateStats mantem o aviso por alguns segundos.
@@ -729,6 +772,44 @@
       if (a?.role === 'relay') total += a.filhosIds.length;
     }
     return total;
+  }
+
+  // Filhos de um relay na arvore que ESTA origem montou para `kind` ([] se ele nao e relay nosso).
+  function filhosNaArvore(kind, peerId) {
+    const a = originTree[kind].assignments.get(String(peerId));
+    return a?.role === 'relay' ? a.filhosIds : [];
+  }
+
+  // "#4 repassa a #11; #7 direto": a topologia de uma atribuicao, para o log.
+  function resumoArvore(assignments) {
+    const partes = [];
+    for (const [id, a] of assignments) {
+      if (a.role === 'relay') partes.push(`#${id} repassa a ${a.filhosIds.map((f) => `#${f}`).join(',') || 'ninguem'}`);
+      else if (a.role === 'direct') partes.push(`#${id} direto`);
+    }
+    return partes.join('; ') || 'vazia';
+  }
+
+  // O relay que serve `peerId` na nossa arvore de `kind`, ou null.
+  function paiNaArvore(kind, peerId) {
+    const a = originTree[kind].assignments.get(String(peerId));
+    return a?.role === 'folha' ? a.paiId : null;
+  }
+
+  // A NOSSA tela pode ir por WebRTC a este espectador: transmissao nao pausada, e o video nativo nao o
+  // dispensa. O nativo so dispensa quem o recebe junto com todos os filhos dele na arvore: um relay
+  // coberto ainda repassa video WebRTC a uma folha sem nativo.
+  function telaLiberadaPara(peerId) {
+    return !sharePaused && !salaNativa.dispensaWebrtc(peerId, filhosNaArvore('screen', peerId));
+  }
+
+  // Demanda completa da NOSSA tela para um espectador com conexao direta: ele quer (ultimo
+  // 'view-state'; sem nenhum ainda, quer) e a tela esta liberada para ele. O 'view-state' de um relay ja
+  // vem agregado com as folhas dele (folhaAssistindo), e ele o reanuncia ao ganhar filhos
+  // (RELAY_LOAD_BROADCAST_GAP_MS): um "nao quer" dele vale para a sub-arvore inteira (rodada 4 do Codex).
+  function demandaDaTela(session, peerId) {
+    const quer = session.mesh.peers.get(String(peerId))?.querVideo?.screen !== false;
+    return quer && telaLiberadaPara(peerId);
   }
 
   function screenSourceSize(kind, floor) {
@@ -1992,6 +2073,7 @@
     captureQuality.reset();
     for (const capture of pendingShareAudioCaptures) capture.stop();
     pendingShareAudioCaptures.clear();
+    drenarAposentadorias();
     shareAudioCapture = null;
     if (localStream) {
       stopCaptureWatch();
@@ -3327,12 +3409,13 @@
     return visibilityHold.current();
   }
 
-  /** O tile aberto na janela Espiar continua sendo assistido mesmo com a
+  /** Um tile aberto numa janela Espiar continua sendo assistido mesmo com a
    * janela principal coberta: o Espiar fica por cima de tudo (ate de video
    * em tela cheia no navegador), e com watching=false quem transmite soltava
-   * o encoder -- a imagem congelava no ultimo quadro. */
+   * o encoder -- a imagem congelava no ultimo quadro. Pode haver um Espiar
+   * por tile (12/2026). */
   function tileAssistido(tileId) {
-    return isAppWatching() || ui.grid.spiedTileId?.() === tileId;
+    return isAppWatching() || Boolean(ui.grid.isSpied?.(tileId));
   }
 
   const relayRetry = stallwatch.createRelayRetry();
@@ -3472,6 +3555,10 @@
         const observed = [sample.bytesReceived, sample.framesReceived].filter((v) => v != null);
         if (observed.length) stallTransportByInput.set(key, observed.reduce((a, b) => a + b, 0));
       }
+      // Audio desta entrada: aqui, e nao no laco de estatisticas, porque este roda para todo mundo que
+      // recebe (o outro so para quem transmite ou repassa) e tambem com a PC fora de 'connected'
+      // (revisao do Codex, 12/2026).
+      logAudioRecebido(key, pc, peerId, kind, rxstats.readAudioReport(report));
       const diag = conndiag.readStallSample(report, pc.connectionState);
       const history = stallDiagByInput.get(key) || [];
       history.push({ at: performance.now(), sample: diag });
@@ -3984,6 +4071,9 @@
             setTimeout(() => requestResumeReoffer(session, req, 1), req.delayMs);
           }
           renderRoomStatus();
+          // As PCs mantidas nao geram oferta nova, e e a oferta que reanuncia o que assistimos: a janela
+          // pode ter mudado de visibilidade com a sinalizacao fora (revisao do Codex, 12/2026).
+          broadcastViewState();
         }
         // Reconexao automatica: startStatsLoop so e chamado por startShare. Aqui
         // a captura sobreviveu ao retry (Task 5) e os blocos acima re-ofertaram
@@ -4517,6 +4607,10 @@
         // Limite conhecido: sem view-state de tela (tela parada, camera ligada) o
         // slot fica com o ultimo valor de tela ate a proxima mensagem 'screen'.
         const vsPeer = mesh.peers.get(msg.from);
+        // O que ele quer fica guardado ANTES de qualquer recalculo que esta mensagem dispare (relayLoad
+        // abaixo): a eleicao (tree.suspendedForElection) e as religacoes pelo nativo (demandaDaTela)
+        // precisam separar "nao quer" de "suspenso pelo nativo ou pela pausa".
+        if (vsPeer) (vsPeer.querVideo ||= {})[msg.kind] = Boolean(msg.watching);
         if (vsPeer) {
           const vsHealth = normalizeEncodeHealth(msg.encodeHealth);
           if (msg.kind === 'screen') vsPeer.encodeHealth = vsHealth;
@@ -4572,8 +4666,8 @@
         // So a NOSSA tela (kind 'screen' exato) -- nao os kinds compostos
         // 'screen@<origem>' que retransmitimos pra outro: pausar a propria
         // transmissao nao pode congelar o que a gente so repassa.
-        const wanted = Boolean(msg.watching) && !(sharePaused && msg.kind === 'screen')
-          && !(msg.kind === 'screen' && salaNativa.cobre(msg.from)); // o nativo ja leva o video (0.30.1)
+        // O nativo ja leva o video (0.30.1), salvo para os filhos sem nativo de um relay (telaLiberadaPara).
+        const wanted = msg.kind === 'screen' ? demandaDaTela(session, msg.from) : Boolean(msg.watching);
         // A lista de "quem esta assistindo" e da ORIGEM daquela tela -- mas
         // quem serve o espectador que acabou de mudar pode ser um RELAY, e
         // ai a contagem certa e a dele. Anunciar so no kind cru (o que se
@@ -4781,6 +4875,7 @@
   const PCM_DROP_LOG_MS = 10000;
   const pcmNodesByCapture = new Map(); // captureId -> AudioWorkletNode
   const pcmPoolsByCapture = new Map(); // captureId -> planos reutilizados no renderer
+  const pcmAvisoFinal = new Map(); // captureId -> emite o aviso pendente e desliga o timer dele
 
   function getPcmAudioContext() {
     if (!pcmAudioContext) pcmAudioContext = new AudioContext({ sampleRate: 48000 });
@@ -4819,19 +4914,56 @@
       register(captureId, node) {
         const pool = new window.GoLive.pcmPlanar.PcmPlanarPool();
         let ultimoAvisoPcm = 0;
-        node.port.onmessage = (event) => {
-          const { backlogFrames, droppedFrames } = event.data || {};
-          if (typeof droppedFrames !== 'number') return;
-          const agora = Date.now();
-          if (agora - ultimoAvisoPcm < PCM_DROP_LOG_MS) return;
-          ultimoAvisoPcm = agora;
-          const atrasoMs = Math.round((backlogFrames / 48000) * 1000);
-          console.warn(`[diag] audio nativo: atraso ${atrasoMs}ms, ${droppedFrames} cortes (captura ${captureId})`);
+        let avisoPendente = null;
+        let timerAvisoPcm = null;
+        const avisar = (d) => {
+          ultimoAvisoPcm = Date.now();
+          const ms = (quadros) => Math.round(((quadros || 0) / 48000) * 1000);
+          // Contadores acumulados da captura: corte = sobra descartada pelo
+          // teto; falta = o ring secou e o som voltou em ate 1 s (buracos, ms
+          // somados); pausa = a fonte calou por mais que isso, nao e falta;
+          // deriva = quadros tirados/postos pelo ajuste de relogio.
+          console.warn(`[diag] audio nativo: atraso ${ms(d.backlogFrames)}ms, ${d.droppedFrames} cortes, `
+            + `${d.underruns || 0} faltas (${ms(d.underrunFrames)}ms), ${d.pausas || 0} pausas, `
+            + `deriva +${d.aceleradoFrames || 0}/-${d.esticadoFrames || 0} (captura ${captureId})`);
         };
+        node.port.onmessage = (event) => {
+          const d = event.data || {};
+          if (typeof d.droppedFrames !== 'number') return;
+          const espera = ultimoAvisoPcm + PCM_DROP_LOG_MS - Date.now();
+          if (espera <= 0) {
+            avisoPendente = null;
+            avisar(d);
+            return;
+          }
+          // Dentro da janela: guarda o ultimo e emite no fim dela. Descartar
+          // perdia um buraco unico que caisse ali, porque a worklet so reenvia
+          // quando o numero muda (revisao do Codex, 12/2026).
+          avisoPendente = d;
+          if (timerAvisoPcm) return;
+          timerAvisoPcm = setTimeout(() => {
+            timerAvisoPcm = null;
+            const pendente = avisoPendente;
+            avisoPendente = null;
+            if (pendente) avisar(pendente);
+          }, espera);
+          timerAvisoPcm?.unref?.();
+        };
+        // Na parada, o saldo pendente sai na hora e o timer morre junto: nada de aviso de uma captura que
+        // ja acabou (rodada 4 do Codex).
+        pcmAvisoFinal.set(captureId, () => {
+          clearTimeout(timerAvisoPcm);
+          timerAvisoPcm = null;
+          const pendente = avisoPendente;
+          avisoPendente = null;
+          if (pendente) avisar(pendente);
+        });
         pcmNodesByCapture.set(captureId, node);
         pcmPoolsByCapture.set(captureId, pool);
       },
       unregister(captureId) {
+        pcmAvisoFinal.get(captureId)?.();
+        pcmAvisoFinal.delete(captureId);
         pcmNodesByCapture.delete(captureId);
         pcmPoolsByCapture.delete(captureId);
       },
@@ -4839,6 +4971,9 @@
   }
 
   const INCLUDE_LIST_POLL_MS = 5000;
+  // Quanto a captura de som antiga espera, numa troca de fonte, os senders irem para a nova antes de parar mesmo
+  // assim. O replaceTrack responde em milissegundos; sem resposta, segurar as duas capturas nao ajuda ninguem.
+  const PRAZO_TROCA_AUDIO_MS = 2000;
 
   // O pid do proprio GoLive nao muda durante a execucao, e findDiscordPid()
   // varre a tabela de processos inteira. Os dois eram chamados a cada ciclo
@@ -4849,14 +4984,46 @@
     return ownPidCache;
   }
 
-  function showShareAudioState(state) {
-    if (state.status === 'partial' && state.issues.includes('discord-refused')) {
-      showToast(t('erro.capturarSomDiscord'));
-    }
-    else if (state.issues.includes('enumeration-failed')) showToast(t('erro.enumerarSomFonte'));
-    else if (state.status === 'unavailable' || state.status === 'partial') {
-      showToast(t('erro.capturarSomFonte'));
-    }
+  /** Avisa o estado do som e devolve o problema, como 'status:issues', ou null se o som esta bem. `calar` e o
+   * problema que nao e avisado de novo: a troca de fonte passa o ultimo (avisoSomSemFonte). */
+  function showShareAudioState(state, calar = null) {
+    let aviso = null;
+    if (state.status === 'partial' && state.issues.includes('discord-refused')) aviso = 'discord';
+    else if (state.issues.includes('enumeration-failed')) aviso = 'enumerar';
+    else if (state.status === 'unavailable' || state.status === 'partial') aviso = 'fonte';
+    if (!aviso) return null;
+    const problema = `${state.status}:${state.issues.join(',')}`;
+    if (problema === calar) return problema;
+    if (aviso === 'discord') showToast(t('erro.capturarSomDiscord'));
+    else if (aviso === 'enumerar') showToast(t('erro.enumerarSomFonte'));
+    else showToast(t('erro.capturarSomFonte'));
+    return problema;
+  }
+
+  /** Troca de fonte com som: a captura antiga para quando os senders ja estao na nova, ou no prazo, se algum
+   * replaceTrack nao responder. Parar antes abria um buraco no som de quem assiste (rodada 6 do Codex). */
+  function aposentarAudioAntigo(aplicado, aposentar) {
+    let prazo = null;
+    const fim = () => {
+      if (!aposentadoriasPendentes.delete(fim)) return;
+      clearTimeout(prazo);
+      aposentar();
+    };
+    aposentadoriasPendentes.add(fim);
+    prazo = setTimeout(() => {
+      if (!aposentadoriasPendentes.has(fim)) return;
+      console.warn(`[som] troca de fonte: audio trocado, replaceTrack sem resposta em ${PRAZO_TROCA_AUDIO_MS} ms`);
+      fim();
+    }, PRAZO_TROCA_AUDIO_MS);
+    prazo?.unref?.();
+    // aplicado nao rejeita (mesh.replaceLocalTrack).
+    void aplicado.then(fim);
+  }
+
+  /** Para na hora as capturas de som que ainda esperavam os senders. Uma troca seguinte, Parar e sair da sala nao
+   * podem deixar o som de uma fonte anterior vivo ate o prazo (rodada 7 do Codex). */
+  function drenarAposentadorias() {
+    for (const fim of [...aposentadoriasPendentes]) fim();
   }
 
   // Inicio e troca usam o mesmo ciclo cancelavel; ele possui o destino mesmo
@@ -4893,6 +5060,8 @@
         currentShareSound = Boolean(state.track) && ['active', 'partial', 'pending'].includes(state.status);
         const issue = state.issues.join(',');
         if (issue && issue !== lastIssue) showShareAudioState(state);
+        // O som voltou a funcionar: a proxima falha numa troca de fonte e avisada de novo (rodada 7 do Codex).
+        if (!issue) avisoSomSemFonte = null;
         lastIssue = issue;
       },
     });
@@ -5051,12 +5220,13 @@
       if (audioState.track && strategy.mode !== 'system-loopback') stream.addTrack(audioState.track);
       pendingShareAudioCaptures.delete(audioLifecycle);
       shareAudioCapture = audioLifecycle;
-      showShareAudioState(audioState);
+      avisoSomSemFonte = showShareAudioState(audioState);
 
       localStream = stream;
       currentSourceId = sourceId;
       currentShareSound = Boolean(audioState.track);
-      currentIncludeDiscord = currentShareSound && includeDiscord;
+      somPedido = Boolean(shareSound);
+      discordPedido = somPedido && Boolean(includeDiscord);
       const captureConstraints = config.videoConstraints(cfg.quality);
       stopNativeAudioFns = startedNativeStops;
       const track = localStream.getVideoTracks()[0];
@@ -5299,6 +5469,7 @@
       // A nova captura pode nascer no teto, mesmo com a escada ja reduzida.
       captureQuality.reset();
       reapplyAudienceQuality();
+      let avisouSom = false;
       if (shareSound) {
         const oldAudioTrack = localStream.getAudioTracks()[0];
         if (commit.discardOldAudio && oldAudioTrack) localStream.removeTrack(oldAudioTrack);
@@ -5306,18 +5477,39 @@
           pendingAudioTrack.contentHint = 'music';
           localStream.addTrack(pendingAudioTrack);
         }
-        session.mesh.replaceLocalTrack('screen', 'audio', commit.audio === 'replace' ? pendingAudioTrack : null);
-        if (commit.discardOldAudio) oldAudioTrack?.stop();
+        const novoAudio = commit.audio === 'replace' ? pendingAudioTrack : null;
+        const troca = session.mesh.replaceLocalTrack('screen', 'audio', novoAudio);
+        // A troca de fonte nao deixava rastro no log, nem o resultado por conexao (rodada 1 do Codex). A linha
+        // sai quando os replaceTrack terminam e conta so os que trocaram de fato (rodada 5).
+        const estado = novoAudio ? 'trocado' : 'desligado';
+        const total = troca.tocados;
+        const semCanal = troca.semCanal.length;
+        // aplicado nao rejeita: cada falha ja vira o id do peer (mesh.replaceLocalTrack).
+        void troca.aplicado.then((falhas) => {
+          const ok = total - falhas.length;
+          console.info(`[som] troca de fonte: audio ${estado} em ${ok}/${total} conexoes, ${semCanal} sem canal`);
+        });
         shareAudioCapture = null;
-        stopNativeAudioFns.forEach((stop) => stop());
+        drenarAposentadorias();
+        const capturaAntiga = stopNativeAudioFns;
+        const aposentar = () => {
+          if (commit.discardOldAudio) oldAudioTrack?.stop();
+          capturaAntiga.forEach((stop) => stop());
+        };
+        // Desligar o som corta na hora; trocar espera os senders irem para a captura nova.
+        if (novoAudio) aposentarAudioAntigo(troca.aplicado, aposentar);
+        else aposentar();
         pendingShareAudioCaptures.delete(audioLifecycle);
         if (commit.audio === 'replace') shareAudioCapture = audioLifecycle;
         stopNativeAudioFns = commit.audio === 'replace' ? startedNativeStops : [];
         currentShareSound = commit.audio === 'replace';
-        currentIncludeDiscord = commit.audio === 'replace' && includeDiscord;
+        somPedido = true;
+        discordPedido = Boolean(includeDiscord);
         pendingAudioTrack = null;
 
-        showShareAudioState(audioLifecycle.state);
+        const aviso = showShareAudioState(audioLifecycle.state, avisoSomSemFonte);
+        avisouSom = Boolean(aviso) && aviso !== avisoSomSemFonte;
+        avisoSomSemFonte = aviso;
       }
       // P7: a troca pode ter trocado, adicionado ou removido a track de
       // audio -- reconecta o medidor na track que sobreviveu (ou desliga,
@@ -5352,7 +5544,8 @@
         stopNewCapture();
         return;
       }
-      if (!shareSound || currentShareSound) showToast(t('sala.fonteTrocada'));
+      // Sem som, o aviso de som indisponivel ocupa o lugar do "fonte trocada"; repetido e calado, a troca e avisada.
+      if (!shareSound || currentShareSound || !avisouSom) showToast(t('sala.fonteTrocada'));
     } catch (err) {
       if (!capturePromoted) stopNewCapture();
       showToast(t('erro.trocarFonte', { erro: err.message }));
@@ -5369,6 +5562,7 @@
     captureQuality.reset();
     for (const capture of pendingShareAudioCaptures) capture.stop();
     pendingShareAudioCaptures.clear();
+    drenarAposentadorias();
     shareAudioCapture = null;
     if (!localStream) return;
     // cancelAll() cancelava TAMBEM os retries de repasse de origens
@@ -5435,7 +5629,9 @@
     $('btn-swap-share').classList.add('hidden');
     currentSourceId = null;
     currentShareSound = false;
-    currentIncludeDiscord = false;
+    somPedido = false;
+    discordPedido = false;
+    avisoSomSemFonte = null;
     lastAnnouncedLimit = null;
     rxHealthByPeer.clear();
     rxPrevSample.clear();
@@ -5612,8 +5808,11 @@
     }
     const videoPaused = sourceswap.shouldPauseNewScreenSender({
       kind, sharePaused, hasLocalStream: Boolean(localStream),
-    }) || (kind === 'screen' && salaNativa.cobre(peerId)); // conexao refeita de quem ja recebe o nativo
-    const offer = session.mesh.offerTo(peerId, stream, quality, kind, { videoPaused });
+    }) || (kind === 'screen' && salaNativa.dispensaWebrtc(peerId, filhosNaArvore('screen', peerId))); // ja no nativo
+    // Som pedido: o canal de audio vai na oferta mesmo sem track agora, para a troca de fonte poder religa-lo so
+    // com replaceTrack (H-A6; ver negotiateOffer).
+    const reservarAudio = kind === 'screen' && somPedido;
+    const offer = session.mesh.offerTo(peerId, stream, quality, kind, { videoPaused, reservarAudio });
     return offer.finally(() => {
       if (kind !== 'screen') return;
       if (plannedScreenOffers.get(key) === plan) plannedScreenOffers.delete(key);
@@ -5630,7 +5829,7 @@
     for (const peerId of session?.mesh.peers.keys() ?? []) {
       // `!paused` como demanda: religar entrega a track de volta pros
       // MESMOS senders que foram suspensos (ver setPeerDemand).
-      session.mesh.setPeerDemand(peerId, 'screen', !paused && !salaNativa.cobre(peerId), track);
+      session.mesh.setPeerDemand(peerId, 'screen', demandaDaTela(session, peerId), track);
     }
     reapplyAudienceQuality();
     if (session) {
@@ -5666,8 +5865,9 @@
         quality: cfg.quality,
         allowAnnotations: shareAnnotations,
         allowReactions: shareReactions,
-        currentShareSound,
-        currentIncludeDiscord,
+        // A escolha do inicio, nao o estado: ver somPedido.
+        currentShareSound: somPedido,
+        currentIncludeDiscord: discordPedido,
       });
     } finally {
       // eslint-disable-next-line require-atomic-updates -- protege apenas a abertura do seletor
@@ -6764,7 +6964,12 @@
         rtt: peer.rtt?.[kind] ?? null,
         joinedAt: peer.joinedAt || 0,
         transmitting: Boolean(peer.live),
-        suspended: session.mesh.isPeerSuspended(id, kind),
+        // F1.3 so veta quem disse que nao quer o video: a suspensao pelo nativo ou pela pausa so existe
+        // enquanto ele tem conexao direta conosco, e vetar por ela alternava o relay a cada recalculo.
+        suspended: tree.suspendedForElection({
+          senderSuspended: session.mesh.isPeerSuspended(id, kind),
+          wantsVideo: peer.querVideo?.[kind],
+        }),
         relayIneligible: isRelayOnCooldown(kind, id),
         // Ausente em cliente antigo vale 0 (carga desconhecida), preservando
         // o comportamento anterior sem tornar esse peer inelegivel.
@@ -6819,6 +7024,8 @@
     // recoverFromRelayLoss ja elegeu, nao faz sentido reeleger logo atras.
     reelectionAt[kind] = Date.now();
     const epoch = ++originTree[kind].epoch;
+    // Uma linha por topologia nova: sem ela o log nao dizia quando o relay trocou (logs de 12/2026).
+    console.info(`[arvore] ${kind} epoch ${epoch}${force ? ' (recuperacao)' : ''}: ${resumoArvore(assignments)}`);
     originTree[kind].assignments = assignments;
     applyOriginAssignments(session, kind, assignments, epoch);
   }
@@ -6883,6 +7090,22 @@
         if (!hasOutConn) offerOwnStreamTo(session, peerId, stream, quality, kind).catch(() => {});
       } else {
         session.mesh.closeOut(peerId, kind);
+        // Folha manda o view-state ao relay, nao a nos: o "quer" guardado aqui envelheceria e valeria
+        // de novo quando ele voltasse a ser direto ou relay. Sem valor, vale o padrao seguro (quer).
+        const folha = session.mesh.peers.get(peerId);
+        if (folha?.querVideo) delete folha.querVideo[kind];
+      }
+    }
+
+    // Os filhos de cada relay podem ter mudado: um relay coberto pelo nativo volta a precisar do video
+    // WebRTC quando ganha uma folha sem nativo, e o dispensa de novo quando ela sai.
+    if (kind === 'screen' && localStream) {
+      for (const [peerId, assignment] of assignments) {
+        if (assignment.role !== 'relay') continue;
+        const wanted = demandaDaTela(session, peerId);
+        if (session.mesh.setPeerDemand(peerId, 'screen', wanted, trackForKind('screen'))) {
+          console.info(`[nativo] video WebRTC do relay #${peerId}: ${wanted ? 'religado' : 'suspenso'}`);
+        }
       }
     }
 

@@ -250,7 +250,24 @@
     return true;
   }
 
-  const api = { computeTree, allDirect, isAllDirect, sameAssignments, FANOUT_ORIGEM, FANOUT_RELAY };
+  // O campo `suspended` dos candidatos e o veto F1.3: quem nao quer o video
+  // nao e candidato a relay. So que a suspensao do ENVIO tem outras causas
+  // -- o video nativo cobrindo o espectador (0.30.1) e a pausa da origem -- e
+  // elas so existem enquanto o peer tem conexao direta com a origem, ou seja,
+  // enquanto ele e relay ou 'direct'. Vetar por elas fazia o relay atual
+  // perder a vaga para a folha a cada recalculo, a folha virar relay e ser
+  // suspensa por sua vez: a arvore alternava a cada janela de histerese, e
+  // cada troca fechava a PC que leva o audio (logs de 12/2026, queda a cada
+  // 36 s). Entao o veto exige as duas coisas: envio suspenso E o proprio
+  // espectador dizendo que nao quer (`wantsVideo` false, do 'view-state').
+  // Sem view-state ainda (undefined), nao veta.
+  function suspendedForElection({ senderSuspended, wantsVideo }) {
+    return Boolean(senderSuspended) && wantsVideo === false;
+  }
+
+  const api = {
+    computeTree, allDirect, isAllDirect, sameAssignments, suspendedForElection, FANOUT_ORIGEM, FANOUT_RELAY,
+  };
 
   root.GoLive = root.GoLive || {};
   root.GoLive.tree = api;

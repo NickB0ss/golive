@@ -222,7 +222,10 @@
   const tileRegistry = new Map();
   let fullscreenTileId = null;
   const spyState = root.GoLive.espiar.createSpyState();
-  let spyWin = null;
+  // tileId -> { win, nome }: uma janela Espiar por tile (12/2026). O nome (golive-espiar-N) e unico por
+  // janela: com um nome so, o window.open devolvia a janela aberta e a segunda tela trocava a primeira.
+  const spyWins = new Map();
+  let spySeq = 0;
   const pinnedPip = new Set();
   // O destaque que a pessoa escolheu na tira de miniaturas (id ou null). Sem
   // escolha, gridlayout.js decide sozinho: telas assistidas no palco.
@@ -241,8 +244,9 @@
   root.GoLive.__espiarTheme = spyTheme;
 
   function pushSpyTheme() {
-    if (!spyWin || spyWin.closed) return;
-    spyWin.GoLiveSpy?.setTheme?.(spyTheme());
+    for (const { win } of spyWins.values()) {
+      if (!win.closed) win.GoLiveSpy?.setTheme?.(spyTheme());
+    }
   }
 
   // theme.apply so mexe no <html>: `data-theme` (predefinicao) e variaveis
@@ -253,8 +257,8 @@
     attributeFilter: ['data-theme', 'style'],
   });
 
-  function updateSpyWindow() {
-    const tileId = spyState.tileId();
+  function updateSpyWindow(tileId) {
+    const spyWin = spyWins.get(tileId)?.win;
     const entry = tileRegistry.get(tileId);
     if (!spyWin || spyWin.closed || !entry) return false;
     const api = spyWin.GoLiveSpy;
@@ -272,6 +276,7 @@
   // Espiar -- que fica por cima de tudo -- congelava no ultimo quadro.
   let spyChangeHandler = null;
   function notifySpyChange() {
+    syncSpyButtons();
     try {
       spyChangeHandler?.(spyState.tileId());
     } catch (err) {
@@ -279,29 +284,70 @@
     }
   }
 
+  /** Botao Espiar de cada tile: pressionado com a janela dele aberta, e o nome diz o que o clique faz. */
+  function syncSpyButtons() {
+    for (const botao of document.querySelectorAll('.tile [data-acao="espiar"]')) {
+      const tileId = botao.closest('.tile')?.id.slice('tile-'.length);
+      const aberto = Boolean(tileId) && spyState.has(tileId);
+      const nome = t(aberto ? 'pagina.fecharEspiar' : 'ui.tile.espiarJanela');
+      botao.setAttribute('aria-pressed', String(aberto));
+      botao.title = nome;
+      botao.setAttribute('aria-label', nome);
+    }
+  }
+
+  function fecharJanelaEspiar(tileId) {
+    const aberta = spyWins.get(tileId);
+    spyWins.delete(tileId);
+    if (aberta && !aberta.win.closed) aberta.win.close();
+  }
+
   function openSpyWindow(tileId) {
-    spyState.open(tileId);
-    if (!spyWin || spyWin.closed) spyWin = window.open('espiar.html', 'golive-espiar');
-    if (!spyWin) {
-      spyState.closeFor(tileId);
+    const { action, evicted } = spyState.open(tileId);
+    if (evicted != null) fecharJanelaEspiar(evicted); // passou do limite: a mais antiga da lugar
+    const aberta = spyWins.get(tileId);
+    if (action === 'focus' && aberta && !aberta.win.closed) {
+      aberta.win.focus();
       return;
     }
-    if (!updateSpyWindow()) spyWin.addEventListener('load', updateSpyWindow, { once: true });
+    spySeq += 1;
+    const nome = `golive-espiar-${spySeq}`;
+    const win = window.open('espiar.html', nome);
+    if (!win) {
+      spyState.closeFor(tileId);
+      spyWins.delete(tileId);
+      notifySpyChange();
+      return;
+    }
+    spyWins.set(tileId, { win, nome });
+    if (!updateSpyWindow(tileId)) win.addEventListener('load', () => updateSpyWindow(tileId), { once: true });
     notifySpyChange();
   }
 
   function closeSpyWindow(tileId) {
     if (!spyState.closeFor(tileId)) return;
-    if (spyWin && !spyWin.closed) spyWin.close();
-    spyWin = null;
+    fecharJanelaEspiar(tileId);
     notifySpyChange();
   }
 
-  root.GoLive.__espiarClosed = (tileId) => {
-    const fechou = spyState.closed(tileId);
-    spyWin = null;
-    if (fechou) notifySpyChange();
+  /** O botao Espiar do tile (HUD e menu) liga e desliga a janela daquele tile. */
+  function toggleSpyWindow(tileId) {
+    if (spyState.has(tileId)) closeSpyWindow(tileId);
+    else openSpyWindow(tileId);
+  }
+
+  // A janela avisa no pagehide dela, com o nome que recebeu. Pelo nome, o aviso atrasado de uma janela ja
+  // trocada (fechar e reabrir o mesmo tile) nao fecha a nova, e a que fechou antes de receber o stream
+  // (sem tileId) ainda e achada.
+  root.GoLive.__espiarClosed = (tileId, nome) => {
+    const id = tileId ?? [...spyWins].find(([, aberta]) => aberta.nome === nome)?.[0];
+    if (id == null) return;
+    const aberta = spyWins.get(id);
+    if (nome && aberta && aberta.nome !== nome) return;
+    spyWins.delete(id);
+    if (spyState.closed(id)) notifySpyChange();
   };
+  window.golive.onSpyClosed?.((nome) => root.GoLive.__espiarClosed(null, nome));
   window.golive.onSpyBack?.(() => {
     const tile = document.getElementById(`tile-${spyState.tileId()}`);
     tile?.focus({ preventScroll: true });
@@ -386,7 +432,7 @@
     return playbackAudioCtx;
   }
 
-  const tileAudio = new Map(); // id -> { volume, muted, source, gain, builtForStream, builtAudioTrackCount }
+  const tileAudio = new Map(); // id -> { volume, muted, source, gain, builtForStream, builtAudioTracks }
 
   function getOrCreateAudioState(id) {
     let state = tileAudio.get(id);
@@ -397,7 +443,7 @@
         source: null,
         gain: null,
         builtForStream: null,
-        builtAudioTrackCount: 0,
+        builtAudioTracks: [],
       };
       tileAudio.set(id, state);
     }
@@ -430,7 +476,11 @@
     const state = getOrCreateAudioState(id);
     const audioTracks = stream.getAudioTracks();
     if (!audioTracks.length) return; // sem audio track (ainda, ou nunca) -- nada a conectar
-    if (state.source && state.builtForStream === stream && state.builtAudioTrackCount === audioTracks.length) {
+    // As mesmas tracks, nao so a mesma quantidade: uma renegociacao pode trocar a track de audio dentro do
+    // mesmo stream, e o node seguiria preso a que saiu -- silencio com o som chegando (rodada 5 do Codex).
+    const mesmasTracks = state.builtAudioTracks.length === audioTracks.length
+      && audioTracks.every((track, i) => track === state.builtAudioTracks[i]);
+    if (state.source && state.builtForStream === stream && mesmasTracks) {
       return; // grafo ja construido pra essa combinacao exata de stream+tracks
     }
 
@@ -441,9 +491,9 @@
     }
     try {
       // MediaStreamAudioSourceNode so enxerga as tracks que existem no
-      // momento da criacao -- por isso recriamos sempre que a contagem de
-      // audio tracks muda, em vez de confiar que uma track adicionada depois
-      // vai "aparecer" nesse node.
+      // momento da criacao -- por isso recriamos sempre que as audio tracks
+      // mudam, em vez de confiar que uma track adicionada depois vai
+      // "aparecer" nesse node.
       state.source = ctx.createMediaStreamSource(stream);
     } catch {
       // Chromium pode lancar InvalidStateError numa corrida (ex: track
@@ -457,7 +507,7 @@
     state.gain.gain.value = state.muted ? 0 : state.volume;
     state.source.connect(state.gain).connect(ctx.destination);
     state.builtForStream = stream;
-    state.builtAudioTrackCount = audioTracks.length;
+    state.builtAudioTracks = audioTracks.slice();
   }
 
   function releaseTileAudio(id) {
@@ -879,7 +929,7 @@
   function setPaused(tileId, paused, opts) {
     tilePaused.set(tileId, { paused, opts });
     redesenharUltimasPresencas();
-    if (spyState.tileId() === tileId) updateSpyWindow();
+    if (spyState.has(tileId)) updateSpyWindow(tileId);
     const tile = document.getElementById(`tile-${tileId}`);
     if (!tile) return; // tile pode ja ter sido removido (ex: parou de transmitir)
     if (tile.querySelector('.tile__gate')) renderWatchGate(tile, tileId);
@@ -1041,13 +1091,14 @@
     if (!tilePaused.get(id)?.paused) applyPainting(video);
 
     tileRegistry.set(id, { label, stream, avatar, kind, displayName });
+    refreshPipThumb(id, stream);
     syncAnnotButton(id);
     syncReactionButton(id);
     redesenharUltimasPresencas();
     // `kind` chega junto da track e pode mudar numa renegociacao. A escolha
     // de palco precisa ver o kind novo, nao o que havia antes no DOM.
     syncGridCount();
-    if (spyState.tileId() === id) updateSpyWindow();
+    if (spyState.has(id)) updateSpyWindow(id);
     // A vista Mesa pega o tile para a janela dele (o mesmo <video>).
     onTileShown?.(id);
   }
@@ -1595,7 +1646,7 @@
           openTileMenu(tileId, button, undefined, { parte: 'volume' });
           break;
         case 'espiar':
-          openSpyWindow(tileId);
+          toggleSpyWindow(tileId);
           break;
         case 'destacar':
           destacar(tileId);
@@ -2160,6 +2211,7 @@
 
     const wrap = document.createElement('div');
     wrap.className = 'pip-thumb';
+    wrap.dataset.pipId = id; // refreshPipThumb acha a miniatura da fonte por aqui
     applyPipLayout(wrap, layout);
 
     const video = document.createElement('video');
@@ -2228,7 +2280,10 @@
     }
 
     wrap.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
+      // O "x" mora dentro da miniatura: sem este desvio o arrasto capturava o ponteiro, o click nunca
+      // chegava ao botao e soltar contava como clique na miniatura -- a tela cheia trocava para ela em
+      // vez de tira-la, e a miniatura nao fechava (relato de 12/2026).
+      if (event.button !== 0 || removeBtn.contains(event.target)) return;
       const strip = wrap.parentElement;
       const startXPct = layout.x;
       const startYPct = layout.y;
@@ -2259,6 +2314,21 @@
     });
 
     return wrap;
+  }
+
+  /** A miniatura de uma fonte na tela cheia tem o proprio <video>: o stream novo dela (o video nativo
+   * assumindo ou voltando ao WebRTC, conexao refeita) tem de chegar nele tambem -- senao a miniatura ficava
+   * congelada no stream antigo ate sair da tela cheia. */
+  function refreshPipThumb(id, stream) {
+    if (!fullscreenTileId || fullscreenTileId === id) return;
+    const strip = document.getElementById(`tile-${fullscreenTileId}`)?.querySelector('.pip-strip');
+    for (const thumb of strip?.children || []) {
+      if (thumb.dataset.pipId !== id) continue;
+      const video = thumb.querySelector('video');
+      if (!video || video.srcObject === stream) continue;
+      video.srcObject = stream;
+      applyPainting(video);
+    }
   }
 
   function openPipPicker(anchorBtn, fullscreenId) {
@@ -2377,7 +2447,8 @@
     const qualidadeBloqueada = items.includes('qualidade')
       && root.GoLive.tetoRecebido.bloqueado(`${id}:screen`);
     const spyItem = items.includes('espiar')
-      ? `<button type="button" role="menuitem" class="menu__item tile-menu-spy">${t('ui.tile.espiarJanela')}</button>`
+      ? `<button type="button" role="menuitem" class="menu__item tile-menu-spy">${
+        t(spyState.has(id) ? 'pagina.fecharEspiar' : 'ui.tile.espiarJanela')}</button>`
       : '';
     const qualityItem = items.includes('qualidade')
       ? `<button type="button" role="menuitem" class="menu__item tile-menu-quality"
@@ -2459,7 +2530,7 @@
       closeTileMenu();
     });
     menu.querySelector('.tile-menu-spy')?.addEventListener('click', () => {
-      openSpyWindow(id);
+      toggleSpyWindow(id);
       closeTileMenu();
     });
     menu.querySelector('.tile-menu-quality')?.addEventListener('click', () => {
@@ -5774,7 +5845,7 @@
       showTile, removeTile, setPainting, setWatchers, setPaused, setWatched, forgetWatched,
       refreshWatchGates: redesenharPortoesAssistir, onWatchIntent: setWatchIntentHandler, framesShown,
       setHealthChip, setStallNote,
-      spiedTileId: () => spyState.tileId(),
+      isSpied: (tileId) => spyState.has(tileId),
       onSpyChange: (handler) => { spyChangeHandler = handler; },
       element: () => gridEl,
       tileEl: (id) => document.getElementById(`tile-${id}`),

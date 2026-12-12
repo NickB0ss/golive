@@ -335,3 +335,16 @@ test('espiar mostra as ultimas mensagens na hora e explica quando nao ha nenhuma
   const rotulo = 'Espiar: esconder a coluna e mostrar só as mensagens novas';
   assert.ok(botao.includes(`aria-label="${rotulo}"`) && botao.includes(`title="${rotulo}"`));
 });
+
+test('a foto de quem esta na miniatura da tela cheia fica do tamanho do selo, sem cobrir o video', () => {
+  // A foto (128 px) entrava sem tamanho e tapava quase toda a miniatura de 140x79: a camera de quem
+  // transmite aparecia so com a foto por cima (relato de 12/2026). Vale tambem para o seletor "+".
+  const regras = declarations(cssByFile.get('shell.css'));
+  for (const seletor of ['.pip-thumb-avatar img', '.pip-picker-avatar img']) {
+    const doSeletor = regras.filter(({ stack }) => selectorParts(stack.at(-1) || '').includes(seletor));
+    const valor = (prop) => doSeletor.find(({ property }) => property === prop)?.value;
+    assert.equal(valor('width'), '20px', `${seletor} sem largura`);
+    assert.equal(valor('height'), '20px', `${seletor} sem altura`);
+    assert.equal(valor('object-fit'), 'cover', `${seletor} distorce a foto`);
+  }
+});

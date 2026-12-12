@@ -272,7 +272,8 @@
       if (ev.tipo === 'envio-entregando') {
         if (envio.sessoes.get(ev.sessao) === String(ev.peerId)) {
           cobrir(ev.peerId, true);
-          logger.log(`[nativo] video nativo chegando a ${ev.peerId}: video WebRTC dele suspenso`);
+          // A demanda aplicada ao WebRTC sai do app (aoCobertura): um relay com filho sem nativo continua nele.
+          logger.log(`[nativo] video nativo chegando a ${ev.peerId}`);
         }
       } else if (ev.tipo === 'envio-fim') {
         if (envio.sessoes.has(ev.sessao)) {
@@ -323,6 +324,10 @@
       encerrarRecepcoes, encerrarTudo,
       /** O video nativo ja chega a este espectador (o app mantem o WebRTC de video dele suspenso). */
       cobre: (peerId) => cobertos.has(String(peerId)),
+      /** O nativo dispensa o video WebRTC deste espectador: ele E os filhos dele na arvore recebem o
+       * nativo. Um relay coberto ainda precisa do WebRTC pra repassar a uma folha sem nativo. */
+      dispensaWebrtc: (peerId, filhosIds = []) => cobertos.has(String(peerId))
+        && filhosIds.every((f) => cobertos.has(String(f))),
       /** O tile ja mostra o video nativo (do 1o quadro na tela ate o fim da sessao): o vigia de tela
        * congelada do WebRTC deixa ele para os vigias do nativo (stallwatch.stallDemand). */
       tileNoNativo: (tileId) => [...recepcao.values()].some((e) => e.ativo && e.tileId === String(tileId)),

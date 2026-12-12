@@ -704,6 +704,8 @@ body.room-idle .tile.fullscreen { cursor: none; }
 .pip-thumb-avatar { position: absolute; left: var(--s-1); bottom: var(--s-1); }
 .pip-thumb-avatar .node__initial, .pip-picker-avatar .node__initial { display: grid; place-items: center; width: 20px; height: 20px;
   border-radius: 50%; background: var(--scrim-6); color: var(--on-video); font: 700 10px/1 var(--font-display); }
+/* A foto e um selo, como a inicial: sem tamanho, os 128 px dela cobriam a miniatura da camera inteira. */
+.pip-thumb-avatar img, .pip-picker-avatar img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
 .pip-thumb-remove {
   position: absolute;
   top: var(--s-1);

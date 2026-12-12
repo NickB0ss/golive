@@ -219,3 +219,34 @@ test('controle: relatorio a menos de 100 ms do anterior e descartado; RTT pelo e
   assert.equal(c.relatorio(rel({ recebidos: 0 })), null);
   assert.equal(c.contadores.relatorio_excesso, 1);
 });
+
+// ---------- Folga sem uso (logs de 12/2026) ----------
+//
+// Com a tela parada o encoder produz 1-2 Mbps, e a folga subia o alvo ate o teto mesmo assim: o alvo nao
+// estava em uso, entao "sem perda" nao dizia nada da rede. Na volta do movimento o encoder ia direto ao
+// alvo alto, a perda passava de 30 % e o corte jogava a taxa no piso (~2 min para voltar). Como no GCC do
+// WebRTC: a folga nao sobe o alvo alem de 1,5x o que o encoder produz -- e nunca o baixa por isso, para a
+// volta do movimento nao ficar presa num alvo de tela parada.
+
+test('controle: folga sem uso nao sobe o alvo, e tambem nao o baixa', () => {
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 3000, teto: 12000, agora: () => t });
+  for (let i = 0; i < (4 * FOLGA_MS) / 200; i++) {
+    t += 200;
+    assert.equal(c.relatorio(rel({ kbps: 900 }), { kbpsEnviado: 900 }), null);
+  }
+  assert.equal(c.kbps, 3000);
+});
+
+test('controle: com o encoder usando o alvo, a folga sobe no relatorio seguinte, ate 1,5x o produzido', () => {
+  let t = 0;
+  const c = new ControleTaxa({ kbps: 3000, teto: 12000, agora: () => t });
+  const passo = (enviado) => {
+    t += 200;
+    return c.relatorio(rel(), { kbpsEnviado: enviado });
+  };
+  for (let i = 0; i < FOLGA_MS / 200; i++) assert.equal(passo(900), null); // 5 s de tela parada
+  assert.equal(passo(2100), 3150, 'o movimento voltou: sobe ja, mas so ate 1,5x os 2100 produzidos');
+  for (let i = 0; i < FOLGA_MS / 200 - 1; i++) assert.equal(passo(3150), null);
+  assert.equal(passo(3150), 3465, 'encoder cheio: os 10 % de sempre');
+});

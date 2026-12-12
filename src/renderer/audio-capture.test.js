@@ -80,17 +80,19 @@ test('lista vazia valida fica pending e aceita processo que toca depois', async 
 
 test('include-list remove processo desaparecido e exclui todas as arvores Discord e GoLive', async () => {
   let pids = [7, 8, 9, 99, 100];
+  let processos = [
+    { pid: 7, ppid: 1, name: 'game.exe' }, { pid: 8, ppid: 1, name: 'DiscordCanary.exe' },
+    { pid: 9, ppid: 8, name: 'helper.exe' }, { pid: 99, ppid: 1, name: 'GoLive.exe' },
+    { pid: 100, ppid: 99, name: 'helper.exe' },
+  ];
   const f = fixture({
     strategy: { mode: 'include-list' },
-    enumerate: async () => ({ renderPids: pids, ownPid: 99, processes: [
-      { pid: 7, ppid: 1, name: 'game.exe' }, { pid: 8, ppid: 1, name: 'DiscordCanary.exe' },
-      { pid: 9, ppid: 8, name: 'helper.exe' }, { pid: 99, ppid: 1, name: 'GoLive.exe' },
-      { pid: 100, ppid: 99, name: 'helper.exe' },
-    ] }),
+    enumerate: async () => ({ renderPids: pids, ownPid: 99, processes: processos }),
   });
   assert.equal((await f.capture.ready).status, 'active');
   assert.deepEqual([...f.connected], [7]);
   pids = [];
+  processos = processos.filter((p) => p.pid !== 7); // o jogo fechou
   await f.capture.refresh();
   assert.deepEqual(f.stopped, [7]);
   assert.equal(f.capture.state.status, 'pending');
@@ -333,4 +335,189 @@ test('adapter nao perde falha terminal recebida antes da resposta de ativacao', 
   pending.resolve({ ok: true, captureId: 42 });
   assert.equal(await started, null);
   assert.deepEqual(stopped, [42]);
+});
+
+// ---------- Religa-desliga da lista de inclusao (logs de 12/2026) ----------
+//
+// A enumeracao so devolve sessoes ATIVAS, e muitos programas param o fluxo entre um som e outro. Derrubar a
+// captura no primeiro instante calado e so religar no proximo poll cortava ate 5 s de som a cada vez: numa
+// transmissao continua de 117 min sairam 52 capturas novas.
+
+test('include-list: sessao calada nao derruba a captura de processo vivo antes de 60 s', async () => {
+  let agora = 0;
+  let pids = [7];
+  const f = fixture({ strategy: { mode: 'include-list' }, agora: () => agora,
+    enumerate: async () => ({ renderPids: pids, ownPid: 99, processes: [{ pid: 7, ppid: 1, name: 'game.exe' }] }),
+  });
+  assert.equal((await f.capture.ready).status, 'active');
+  pids = []; // o jogo parou o fluxo entre um som e outro
+  agora = 5000; await f.capture.refresh();
+  agora = 59000; await f.capture.refresh();
+  assert.deepEqual(f.stopped, []);
+  assert.deepEqual([...f.connected], [7]);
+  assert.equal(f.capture.state.status, 'active');
+  pids = [7]; agora = 64000; await f.capture.refresh(); // voltou a tocar: a conta recomeca
+  pids = []; agora = 69000; await f.capture.refresh();
+  agora = 128000; await f.capture.refresh();
+  assert.deepEqual(f.stopped, [], 'calado ha 59 s desde que parou de novo');
+  agora = 129000; await f.capture.refresh();
+  assert.deepEqual(f.stopped, [7], '60 s calado: libera');
+  assert.equal(f.capture.state.status, 'pending');
+  f.capture.stop();
+});
+
+test('include-list: processo que entrou na exclusao perde a captura na hora', async () => {
+  let processos = [{ pid: 7, ppid: 1, name: 'helper.exe' }];
+  const f = fixture({ strategy: { mode: 'include-list' },
+    enumerate: async () => ({ renderPids: [], ownPid: 99, processes: processos }) });
+  f.options.enumerate = async () => ({ renderPids: [7], ownPid: 99, processes: processos });
+  await f.capture.ready;
+  await f.capture.refresh();
+  assert.deepEqual([...f.connected], [7]);
+  processos = [{ pid: 8, ppid: 1, name: 'Discord.exe' }, { pid: 7, ppid: 8, name: 'helper.exe' }];
+  f.options.enumerate = async () => ({ renderPids: [], ownPid: 99, processes: processos });
+  await f.capture.refresh();
+  assert.deepEqual(f.stopped, [7]);
+  f.capture.stop();
+});
+
+test('include-list: varredura que falha mantem as capturas ate a 3a falha seguida', async () => {
+  let falhar = false;
+  const f = fixture({ strategy: { mode: 'include-list' }, enumerate: async () => {
+    if (falhar) throw new Error('AUDCLNT_E_DEVICE_INVALIDATED');
+    return { renderPids: [7], ownPid: 99, processes: [{ pid: 7, ppid: 1 }] };
+  } });
+  assert.equal((await f.capture.ready).status, 'active');
+  falhar = true;
+  await f.capture.refresh();
+  await f.capture.refresh();
+  assert.deepEqual(f.stopped, []);
+  assert.equal(f.capture.state.status, 'active');
+  falhar = false;
+  await f.capture.refresh(); // uma varredura boa zera a sequencia
+  falhar = true;
+  await f.capture.refresh();
+  await f.capture.refresh();
+  assert.deepEqual(f.stopped, []);
+  await f.capture.refresh();
+  assert.deepEqual(f.stopped, [7]);
+  assert.equal(f.capture.state.status, 'unavailable');
+  assert.deepEqual(f.capture.state.issues, ['enumeration-failed']);
+});
+
+// ---------- Arvores sem sobreposicao (revisao do Codex, 12/2026) ----------
+//
+// O loopback por processo leva a ARVORE do PID (PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE):
+// capturar pai e filho junto poe o som do filho duas vezes na mistura, e capturar um processo cuja arvore
+// contem o GoLive ou o Discord traria a sala de volta (eco).
+
+function arvoreFixture(processos, extra = {}) {
+  const eventos = [];
+  let pids = [];
+  let procs = processos;
+  const f = fixture({
+    strategy: { mode: 'include-list' },
+    startProcess: async (pid) => {
+      if (extra.recusar?.includes(pid)) return null;
+      eventos.push(`+${pid}`);
+      return { pid, stop() { eventos.push(`-${pid}`); } };
+    },
+    enumerate: async () => ({ renderPids: pids, ownPid: 99, processes: procs }),
+    ...extra,
+  });
+  return {
+    f, eventos,
+    tocar(lista) { pids = lista; },
+    processos(lista) { procs = lista; },
+  };
+}
+
+const LANCADOR = [{ pid: 7, ppid: 1, name: 'launcher.exe' }, { pid: 70, ppid: 7, name: 'game.exe' }];
+
+test('include-list: pai calado e filho tocando ficam numa captura so, a do pai', async () => {
+  let agora = 0;
+  const a = arvoreFixture(LANCADOR, { agora: () => agora });
+  a.tocar([7]);
+  await a.f.capture.ready;
+  a.tocar([70]); // a sessao passou do pai para o filho
+  agora = 5000; await a.f.capture.refresh();
+  agora = 125000; await a.f.capture.refresh(); // dois minutos depois: o pai segue em uso pela arvore
+  assert.deepEqual(a.eventos, ['+7']);
+  assert.equal(a.f.capture.state.activeCount, 1);
+  a.f.capture.stop();
+});
+
+test('include-list: pai e filho tocando juntos capturam so o pai', async () => {
+  const a = arvoreFixture(LANCADOR);
+  a.tocar([7, 70]);
+  await a.f.capture.ready;
+  assert.deepEqual(a.eventos, ['+7']);
+  a.f.capture.stop();
+});
+
+test('include-list: filho capturado e pai que passa a tocar ligam o pai antes de soltar o filho', async () => {
+  const a = arvoreFixture(LANCADOR);
+  a.tocar([70]);
+  await a.f.capture.ready;
+  a.tocar([7, 70]);
+  await a.f.capture.refresh();
+  assert.deepEqual(a.eventos, ['+70', '+7', '-70']);
+  assert.equal(a.f.capture.state.activeCount, 1);
+  a.f.capture.stop();
+});
+
+test('include-list: pai recusado nao derruba a captura do filho', async () => {
+  const a = arvoreFixture(LANCADOR, { recusar: [7] });
+  a.tocar([70]);
+  await a.f.capture.ready;
+  a.tocar([7, 70]);
+  await a.f.capture.refresh();
+  assert.deepEqual(a.eventos, ['+70']);
+  assert.equal(a.f.capture.state.activeCount, 1);
+  a.f.capture.stop();
+});
+
+test('include-list: processo cuja arvore contem o GoLive ou o Discord nao e capturado', async () => {
+  const a = arvoreFixture([
+    { pid: 5, ppid: 1, name: 'explorer.exe' }, { pid: 99, ppid: 5, name: 'GoLive.exe' },
+    { pid: 6, ppid: 5, name: 'game.exe' }, { pid: 8, ppid: 1, name: 'steam.exe' },
+    { pid: 9, ppid: 8, name: 'Discord.exe' },
+  ]);
+  a.tocar([5, 6, 8]);
+  await a.f.capture.ready;
+  assert.deepEqual(a.eventos, ['+6']);
+  a.f.capture.stop();
+});
+
+test('include-list: PID reaproveitado por outro programa troca a captura', async () => {
+  const a = arvoreFixture([{ pid: 7, ppid: 1, name: 'game.exe' }]);
+  a.tocar([7]);
+  await a.f.capture.ready;
+  a.processos([{ pid: 7, ppid: 3, name: 'outro.exe' }]);
+  await a.f.capture.refresh();
+  assert.deepEqual(a.eventos, ['+7', '-7', '+7']);
+  a.f.capture.stop();
+});
+
+// Rodada 4 do Codex: o pai recusado tirava o filho da lista e o ramo ficava mudo; e a troca filho->pai so
+// soltava o filho depois de todas as ativacoes da varredura, com o som dele duas vezes na mistura ate la.
+test('include-list: pai recusado logo na primeira varredura tenta o filho no lugar', async () => {
+  const a = arvoreFixture(LANCADOR, { recusar: [7] });
+  a.tocar([7, 70]);
+  await a.f.capture.ready;
+  assert.deepEqual(a.eventos, ['+70']);
+  assert.equal(a.f.capture.state.activeCount, 1);
+  assert.equal(a.f.capture.state.status, 'partial', 'o som do proprio pai continua de fora');
+  a.f.capture.stop();
+});
+
+test('include-list: o filho sai assim que o pai entra, sem esperar a ativacao de outro processo', async () => {
+  const a = arvoreFixture([...LANCADOR, { pid: 50, ppid: 1, name: 'music.exe' }]);
+  a.tocar([70]);
+  await a.f.capture.ready;
+  a.tocar([7, 70, 50]);
+  await a.f.capture.refresh();
+  assert.deepEqual(a.eventos, ['+70', '+7', '-70', '+50']);
+  assert.equal(a.f.capture.state.activeCount, 2);
+  a.f.capture.stop();
 });

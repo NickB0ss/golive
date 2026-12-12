@@ -43,7 +43,7 @@ function setup() {
     cfg: { quality: { width: 1920, height: 1080, fps: 60 } },
     myRole: { screen: new Map() }, cameraStream: null,
     shareEpoch: 1, swapEpoch: 1, pendingShareAudioCaptures: new Set(), shareAudioCapture: null,
-    console: { error() {} },
+    drenarAposentadorias() {}, console: { error() {} },
   });
   vm.runInContext(['reapplyAudienceQuality', 'applyLiveQuality', 'stopShare'].map(functionSource).join('\n'), ctx);
   return { ctx, calls, timers, track, controller, failFirst: () => { rejectFirst = true; } };
@@ -83,6 +83,15 @@ test('parar transmissao cancela retry mesmo sem localStream restante', async () 
   f.ctx.localStream = null;
   f.ctx.stopShare();
   assert.equal(f.timers.size, 0);
+});
+
+test('parar transmissao para a captura de som que ainda esperava os senders, mesmo sem localStream', () => {
+  const f = setup();
+  let drenadas = 0;
+  f.ctx.drenarAposentadorias = () => { drenadas += 1; };
+  f.ctx.localStream = null;
+  f.ctx.stopShare();
+  assert.equal(drenadas, 1, 'a captura de uma fonte anterior seguia viva ate o prazo (rodada 7 do Codex)');
 });
 
 test('bootstrap carrega controlador de captura antes do app', () => {

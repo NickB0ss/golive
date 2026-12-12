@@ -30,6 +30,10 @@ const FATOR_CORTE = 0.8;
 const FATOR_RECEBIDO = 0.85; // no corte, o alvo tambem fica abaixo do que de fato chegou (o GCC do WebRTC faz igual)
 const FATOR_ESTRANGULOU = 0.8; // ...se chegou menos de 80 % do que o encoder produziu
 const FATOR_SUBIDA = 1.1;
+// A folga nao sobe o alvo alem de 1,5x o que o encoder produziu no ultimo segundo (o GCC do WebRTC faz
+// igual). Com a tela parada o encoder fica muito abaixo do alvo, e "sem perda" com o alvo sem uso nao diz
+// nada da rede: subir assim levava a volta do movimento direto a perda e ao piso (logs de 12/2026).
+const FATOR_USO = 1.5;
 const FOLGA_MS = 5000;
 const ESPERA_POS_CORTE_MS = 1000; // um corte so mostra efeito na janela de perda seguinte
 const PERDA_FOLGA = 0.01;
@@ -207,9 +211,16 @@ class ControleTaxa {
       return this._mudar(Math.max(this.piso, Math.round(novo)), motivo);
     }
     if (!congestao && agora - this._folgaDesde >= FOLGA_MS && this.kbps < this.teto) {
-      this._folgaDesde = agora;
-      this.contadores.subidas++;
-      return this._mudar(Math.min(this.teto, Math.round(this.kbps * FATOR_SUBIDA)), 'folga');
+      // Limite de uso (FATOR_USO): nunca baixa o alvo, so deixa de subir. Sem subir, a folga continua
+      // contando, e a subida sai no primeiro relatorio em que o encoder voltar a usar o alvo. Sem o dado
+      // do encoder, sobe como antes.
+      const uso = typeof kbpsEnviado === 'number' ? Math.max(this.kbps, Math.round(kbpsEnviado * FATOR_USO)) : Infinity;
+      const novo = Math.min(this.teto, Math.round(this.kbps * FATOR_SUBIDA), uso);
+      if (novo > this.kbps) {
+        this._folgaDesde = agora;
+        this.contadores.subidas++;
+        return this._mudar(novo, 'folga');
+      }
     }
     return null;
   }

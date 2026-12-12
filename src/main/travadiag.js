@@ -55,6 +55,21 @@ function criarVigiaTrava({ agora = Date.now, log, intervaloMs = INTERVALO_MS, li
   };
 }
 
+// "main travou 36 s" nao dizia O QUE travou (logs de 12/2026). As chamadas sincronas suspeitas (addon de
+// audio: enumeracao COM a cada 5 s, parada de captura que espera a thread nativa) passam por aqui e viram
+// linha quando levam LIMITE_SINCRONO_MS ou mais -- inclusive quando lancam.
+const LIMITE_SINCRONO_MS = 250;
+
+function cronometrar(nome, fn, { agora = () => performance.now(), log, limiteMs = LIMITE_SINCRONO_MS } = {}) {
+  const inicio = agora();
+  try {
+    return fn();
+  } finally {
+    const ms = Math.round(agora() - inicio);
+    if (ms >= limiteMs) log?.(`[diag] main: ${nome} levou ${ms} ms (chamada sincrona)`);
+  }
+}
+
 // i18n: fim dos dados
 
-module.exports = { criarVigiaTrava, INTERVALO_MS, LIMITE_MS, RESUMO_MS };
+module.exports = { criarVigiaTrava, cronometrar, INTERVALO_MS, LIMITE_MS, RESUMO_MS, LIMITE_SINCRONO_MS };

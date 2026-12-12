@@ -15,7 +15,7 @@ const broadcastguards = require('./broadcastguards');
 const SALA_NATIVA_NULA = Object.freeze({
   ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
   encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
-  cobre: () => false,
+  cobre: () => false, dispensaWebrtc: () => false,
 });
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const start = source.indexOf('  async function reofferOne(');
@@ -166,12 +166,12 @@ function realOutgoing(t, { falha = false, pausada = false } = {}) {
   f.stream.getTracks = () => [f.track];
   Object.assign(f.ctx, {
     session: f.session, orphanSession: null, renderMembersPanel() {}, sourceswap,
-    sharePaused: pausada, plannedScreenOffers: new Map(),
+    sharePaused: pausada, somPedido: false, plannedScreenOffers: new Map(),
     reapplyAudienceQuality() {}, qualityForPeer: () => ({}),
     relayRetry: createRelayRetry(), relayRetryKey: (id, kind) => `${id}|${kind}`,
   });
   for (const name of ['isActiveSession', 'offerOwnStreamTo', 'enforceSharePauseFor', 'scheduleDirectRetry',
-    'forgetOriginTree']) {
+    'forgetOriginTree', 'filhosNaArvore']) {
     const begin = source.indexOf(`  function ${name}(`);
     if (begin >= 0) vm.runInContext(source.slice(begin, source.indexOf('\n  }', begin) + 4), f.ctx);
   }

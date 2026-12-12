@@ -48,4 +48,5 @@ document.getElementById('close').addEventListener('click', () => window.close())
 document.addEventListener('pointermove', showControls, { passive: true });
 document.addEventListener('pointerdown', showControls, { passive: true });
 document.addEventListener('focusin', showControls);
-window.addEventListener('pagehide', () => window.opener?.GoLive?.__espiarClosed?.(tileId));
+// O nome da janela (golive-espiar-N) a distingue das outras Espiar abertas: ver __espiarClosed no ui.js.
+window.addEventListener('pagehide', () => window.opener?.GoLive?.__espiarClosed?.(tileId, window.name));
