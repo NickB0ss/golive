@@ -233,3 +233,45 @@ test('primeiro RELATORIO com quadros completos avisa que o nativo chega; o kbps 
   await tick();
   assert.deepEqual(filhos[0].comandos.at(-1), { cmd: 'kbps', valor: 7680 });
 });
+
+test('metrica velha do exe nao vale como kbps produzido; exe novo comeca sem a do anterior', async () => {
+  let relogio = 0;
+  const { g, filhos } = montar({ agora: () => relogio });
+  const vistos = [];
+  const espiar = (sessao) => {
+    g.envio.get(sessao).taxa.relatorio = (_m, opcoes) => { vistos.push(opcoes.kbpsEnviado); return null; };
+  };
+  const relatorio = (f, sessao) => f.linha({ evento: 'relatorio', sessao, esperados: 100, recebidos: 100,
+    kbps: 1966, atrasoMedioUs: 0, ecoTempo: 0, ecoEsperaUs: 0, quadrosCompletos: 12 });
+  await g.iniciarEnvio({ sourceId: 'window:5:0', kbps: 9600 });
+  const a = g.novaSessaoEnvio('7');
+  espiar(a.sessao);
+  filhos[0].linha({ t: 1, kbps_reais: 2000 });
+  await tick();
+  relogio = 1000;
+  relatorio(filhos[0], a.sessao);
+  await tick();
+  // O exe parou de mandar metrica (encoder travado?): 5 s depois ela nao diz o que sai agora.
+  relogio = 5000;
+  relatorio(filhos[0], a.sessao);
+  await tick();
+  assert.deepEqual(vistos, [2000, undefined]);
+
+  // O exe cai e sobe outro: a metrica do anterior nao vale para o novo.
+  relogio = 5100;
+  filhos[0].linha({ t: 9, kbps_reais: 3000 });
+  await tick();
+  filhos[0].emit('exit', 3);
+  await g.iniciarEnvio({ sourceId: 'window:5:0', kbps: 9600 });
+  const b = g.novaSessaoEnvio('7');
+  espiar(b.sessao);
+  relatorio(filhos[1], b.sessao);
+  await tick();
+  assert.deepEqual(vistos, [2000, undefined, undefined]);
+  // Linha atrasada do stdout do exe antigo (rodada 4 do Codex): nao vira metrica do novo.
+  filhos[0].linha({ t: 11, kbps_reais: 3000 });
+  await tick();
+  relatorio(filhos[1], b.sessao);
+  await tick();
+  assert.deepEqual(vistos, [2000, undefined, undefined, undefined]);
+});

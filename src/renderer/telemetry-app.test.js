@@ -14,7 +14,8 @@ require('./networktiming');
 const { parseKind, relayKindFor } = require('./mesh');
 // Sala nativa (P2.6, videonativo-sala.js) que nao faz nada: o view-state consulta se o nativo cobre o
 // espectador, mas estes testes nao tratam do video nativo.
-const SALA_NATIVA_NULA = Object.freeze({ cobre: () => false, ofertar: async () => {}, pausar() {} });
+const SALA_NATIVA_NULA = Object.freeze({ cobre: () => false, dispensaWebrtc: () => false, ofertar: async () => {},
+  pausar() {} });
 const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 function fn(name) {
   const start = source.search(new RegExp(`  (?:async )?function ${name}\\(`));
@@ -42,6 +43,7 @@ function setup() {
     // A carencia do peerquality le o estado da escada de resolucao.
     screenres, screenResolution: new Map(),
     renderMembersPanel() {}, reapplyAudienceQuality() {}, updateViewerHealth() {}, logEncodeDiag() {},
+    logAudioRecebido() {},
     renderStats: (tx, rx) => output.push({ tx, rx }), broadcastViewState() {},
     updateEncoderWarning() {}, renderRoomStatus() {},
     RX_HEALTH_TTL_MS: 6000, health: require('./health'), autoquality: require('./autoquality'),
@@ -49,7 +51,8 @@ function setup() {
   const legacy = ['readSenderReport', 'deriveRates'].filter((name) => source.includes(`  function ${name}(`));
   const inputHealth = source.includes('  function receiveHealthForInput(') ? [fn('receiveHealthForInput')] : [];
   vm.runInContext([...legacy.map(fn), ...inputHealth, fn('freshReceiveHealth'),
-    fn('logCaptureDiag'), fn('updateStats')].join('\n'), ctx);
+    fn('logCaptureDiag'), fn('updateStats'), fn('filhosNaArvore'), fn('telaLiberadaPara'),
+    fn('demandaDaTela')].join('\n'), ctx);
   return { ctx, pc, peer, mesh, output, clock: (value) => { at = value; } };
 }
 test('updateStats rejeita resposta getStats de uma PC substituida durante await', async () => {
@@ -289,4 +292,33 @@ test('scripts de telemetria e sucessao carregam em ordem em file e HTTP', async 
     assert.equal(window.GoLive.rxstats.readReceiverReport([]).codec, null);
     assert.equal(window.GoLive.txstats.readSenderReport([]).rtt, null);
   }
+});
+
+test('audio recebido: avisa RTP parado ou som inventado, no maximo a cada 10 s por entrada', () => {
+  let agora = 0;
+  const avisos = [];
+  const ctx = vm.createContext({ rxstats, Date: { now: () => agora }, console: { warn: (l) => avisos.push(l) },
+    rxAudioPrev: new WeakMap(), rxAudioAviso: new Map(), pcNumero: new WeakMap(), proximoPcNumero: 1,
+    RX_AUDIO_AVISO_MS: 10000, RX_AUDIO_INVENTADO_PCT: 5 });
+  vm.runInContext(fn('logAudioRecebido'), ctx);
+  const audio = (pacotes, total, inventadas, buracos = 0) => rxstats.readAudioReport([{ type: 'inbound-rtp',
+    kind: 'audio', id: 'A', packetsReceived: pacotes, totalSamplesReceived: total, concealedSamples: inventadas,
+    silentConcealedSamples: inventadas, concealmentEvents: buracos }]);
+  const pc = {};
+  const tick = (ms, amostra, conexao = pc) => {
+    agora = ms;
+    ctx.logAudioRecebido('p:screen', conexao, 'p', 'screen', amostra);
+  };
+  tick(1000, audio(100, 48000, 0)); // so a base
+  tick(2000, audio(150, 96000, 0)); // som bom
+  assert.deepEqual(avisos, []);
+  tick(3000, audio(150, 144000, 48000, 1)); // RTP parado, tudo inventado
+  assert.deepEqual(avisos, ['[diag] audio recebido de #p screen (pc 1): 100% inventado (100% silencio), '
+    + '1 buraco(s), RTP parado']);
+  tick(4000, audio(150, 192000, 96000, 1));
+  assert.equal(avisos.length, 1, 'dentro de 10 s fica calado');
+  tick(14000, audio(150, 240000, 144000, 1));
+  assert.equal(avisos.length, 2, '10 s depois avisa de novo');
+  tick(30000, audio(10, 4800, 4800, 1), {});
+  assert.equal(avisos.length, 2, 'PC nova: a primeira amostra e so a base');
 });

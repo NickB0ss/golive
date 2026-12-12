@@ -45,9 +45,10 @@ function setup({ windowPid = 12, refuse = [], videoFailure = false } = {}) {
   const ctx = vm.createContext({ salaNativa: SALA_NATIVA_NULA, audioCapture, sourceswap, AbortController, Map, Set, console,
     sharing: false, swapping: false, localStream: null, currentSourceId: '', shareEpoch: 1, swapEpoch: 1,
     pendingShareAudioCaptures: new Set(), shareAudioCapture: null, stopNativeAudioFns: [],
-    currentAudioMode: 'none', currentShareSound: false, currentIncludeDiscord: false,
-    currentSession: { sig: { isOpen: () => true, send: noop }, mesh: {
-      peers: new Map(), replaceLocalTrack: noop } },
+    currentAudioMode: 'none', currentShareSound: false, somPedido: false, discordPedido: false,
+    avisoSomSemFonte: null, PRAZO_TROCA_AUDIO_MS: 50, aposentadoriasPendentes: new Set(),
+    currentSession: { sig: { isOpen: () => true, send: noop }, mesh: { peers: new Map(),
+      replaceLocalTrack: () => ({ tocados: 0, semCanal: [], aplicado: Promise.resolve([]) }) } },
     cfg: { quality: { fps: 60 }, annotations: { allow: false }, reactions: { allow: true } },
     config: { videoConstraints: () => ({ width: { max: 1920 }, height: { max: 1080 } }) },
     broadcastguards: { isCurrentEpoch: (a, b) => a === b },
@@ -79,7 +80,8 @@ function setup({ windowPid = 12, refuse = [], videoFailure = false } = {}) {
     $: () => ({ classList: { remove: noop } }), INCLUDE_LIST_POLL_MS: 5000,
     setTimeout, clearTimeout,
   });
-  const names = ['showShareAudioState', 'createShareAudioCapture', 'createScreenRelay',
+  const names = ['showShareAudioState', 'aposentarAudioAntigo', 'drenarAposentadorias', 'createShareAudioCapture',
+    'createScreenRelay',
     'startShare', 'showShareControls', 'swapShare', 'stopShare'];
   vm.runInContext(names.map(functionSource).join('\n'), ctx);
   return { ctx, stopped, selected, toasts, tracks };
@@ -97,6 +99,7 @@ function nativeSetup() {
   });
   f.ctx.window.GoLive = { pcmPlanar };
   Object.assign(f.ctx, { PCM_DROP_LOG_MS: 10000, pcmNodesByCapture: new Map(), pcmPoolsByCapture: new Map(),
+    pcmAvisoFinal: new Map(),
     AudioWorkletNode: class {
       constructor() { this.port = { onmessage: null, close() {} }; }
       connect() {}
@@ -279,6 +282,13 @@ test('poll real distingue pending valido de falha posterior e atualiza estado de
     assert.equal(f.ctx.shareAudioCapture.state.status, 'active');
     assert.equal(f.ctx.currentShareSound, true);
     f.ctx.window.golive.listAudioRenderPids = async () => ({ ok: false, error: 'API unavailable' });
+    // Uma ou duas varreduras ruins nao derrubam o som que ja estava valido (lista de inclusao, 12/2026).
+    await f.ctx.shareAudioCapture.refresh();
+    await f.ctx.shareAudioCapture.refresh();
+    assert.equal(f.ctx.shareAudioCapture.state.status, 'active');
+    assert.equal(f.ctx.currentShareSound, true);
+    assert.ok(!f.toasts.includes('erro.enumerarSomFonte'));
+    assert.deepEqual(f.stopped, [99]);
     await f.ctx.shareAudioCapture.refresh();
     assert.equal(f.ctx.shareAudioCapture.state.status, 'unavailable');
     assert.equal(f.ctx.currentShareSound, false);
@@ -319,4 +329,177 @@ test('video que termina durante ativacao de audio nao descarta a fonte anterior'
   } finally {
     f.ctx.stopNativeAudioFns.forEach((stop) => stop());
   }
+});
+
+test('aviso do audio nativo: o que cai na janela de 10 s sai no fim dela, ou na parada da captura', async () => {
+  const f = nativeSetup();
+  const nodes = [];
+  const avisos = [];
+  const timers = new Map();
+  let proximo = 0;
+  Object.assign(f.ctx, {
+    AudioWorkletNode: class {
+      constructor() { this.port = { onmessage: null, close() {} }; nodes.push(this); }
+      connect() {}
+      disconnect() {}
+    },
+    console: { ...console, warn: (linha) => avisos.push(String(linha)), info() {} },
+    setTimeout: (fn) => { proximo += 1; timers.set(proximo, fn); return proximo; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  await f.ctx.startShare('window:1', true, false);
+  const relatorio = (underruns) => nodes[0].port.onmessage({ data: { droppedFrames: 0, underruns,
+    underrunFrames: underruns * 480, pausas: 0, backlogFrames: 3840, aceleradoFrames: 0, esticadoFrames: 0 } });
+  relatorio(1);
+  relatorio(2); // dentro da janela: fica para o fim dela
+  const doAudio = () => avisos.filter((l) => l.startsWith('[diag] audio nativo'));
+  assert.equal(doAudio().length, 1);
+  assert.match(doAudio()[0], /1 faltas \(10ms\), 0 pausas/);
+  assert.equal(timers.size, 1);
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+  assert.equal(doAudio().length, 2, 'o saldo pendente sai na parada');
+  assert.match(doAudio()[1], /2 faltas \(20ms\)/);
+  assert.equal(timers.size, 0, 'e o timer morre junto: nada de aviso depois da captura');
+});
+
+// H-A6: a caixa de som da troca vem travada. Ela seguia o estado (currentShareSound), que uma fonte sem som
+// zerava: dali em diante toda troca saia muda, mesmo para uma fonte com som.
+test('troca para fonte sem som nao desliga o som das trocas seguintes', async () => {
+  const f = setup();
+  f.ctx.window.golive.pidForSource = async (id) => (id === 'window:2' ? 0 : 12);
+  const trocas = [];
+  f.ctx.currentSession.mesh.replaceLocalTrack = (kind, media, track) => {
+    trocas.push([kind, media, track]);
+    return { tocados: 2, semCanal: ['9'], aplicado: Promise.resolve(track ? [] : ['8']) };
+  };
+  const linhas = [];
+  f.ctx.console = { ...console, info: (linha) => linhas.push(String(linha)) };
+  await f.ctx.startShare('window:1', true, true);
+  assert.equal(f.ctx.somPedido, true);
+  assert.equal(f.ctx.discordPedido, true);
+  await f.ctx.swapShare('window:2', f.ctx.somPedido, f.ctx.discordPedido); // janela sem som capturavel
+  assert.equal(f.ctx.currentShareSound, false);
+  assert.deepEqual(trocas.filter(([, media]) => media === 'audio').map(([, , track]) => track), [null]);
+  assert.equal(f.ctx.somPedido, true, 'a escolha do inicio continua valendo para a proxima troca');
+  assert.equal(f.ctx.discordPedido, true);
+  await f.ctx.swapShare('window:3', f.ctx.somPedido, f.ctx.discordPedido);
+  await new Promise((resolve) => setImmediate(resolve)); // a linha sai quando os replaceTrack terminam
+  const doSom = linhas.filter((linha) => linha.startsWith('[som] troca de fonte'));
+  assert.deepEqual(doSom, ['[som] troca de fonte: audio desligado em 1/2 conexoes, 1 sem canal',
+    '[som] troca de fonte: audio trocado em 2/2 conexoes, 1 sem canal'], 'conta o que trocou, nao o que tentou');
+  const audio = f.ctx.localStream.getAudioTracks()[0];
+  assert.ok(audio, 'o som voltou com a fonte que tem som');
+  assert.equal(f.ctx.currentShareSound, true);
+  assert.equal(trocas.filter(([, media]) => media === 'audio').at(-1)[2], audio);
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+});
+
+// Rodada 6 do Codex: parar a captura antiga antes de os senders irem para a nova abria um buraco no som.
+test('troca de fonte com som: a captura antiga so para depois que os senders estao no som novo', async () => {
+  const f = setup();
+  let concluir = null;
+  f.ctx.currentSession.mesh.replaceLocalTrack = (_kind, media) => ({ tocados: 1, semCanal: [],
+    aplicado: media === 'audio' ? new Promise((resolve) => { concluir = resolve; }) : Promise.resolve([]) });
+  f.ctx.console = { ...console, info() {} };
+  await f.ctx.startShare('window:1', true, false);
+  const somAntigo = f.ctx.localStream.getAudioTracks()[0];
+  await f.ctx.swapShare('window:2', true, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(somAntigo.readyState, 'live', 'parar antes abria um buraco no som de quem assiste');
+  assert.deepEqual(f.stopped, [], 'a captura nativa antiga segue ate os senders trocarem');
+  concluir([]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(somAntigo.readyState, 'ended');
+  assert.deepEqual(f.stopped, [12]);
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+});
+
+test('troca de fonte com som: sem resposta dos senders, a captura antiga para no prazo', async () => {
+  const f = setup();
+  f.ctx.currentSession.mesh.replaceLocalTrack = () => ({ tocados: 1, semCanal: [], aplicado: new Promise(() => {}) });
+  const avisos = [];
+  f.ctx.console = { ...console, warn: (linha) => avisos.push(String(linha)), info() {} };
+  await f.ctx.startShare('window:1', true, false);
+  const somAntigo = f.ctx.localStream.getAudioTracks()[0];
+  await f.ctx.swapShare('window:2', true, false);
+  await new Promise((resolve) => setTimeout(resolve, f.ctx.PRAZO_TROCA_AUDIO_MS + 30));
+  assert.equal(somAntigo.readyState, 'ended');
+  assert.ok(avisos.some((linha) => /troca de fonte: audio trocado, replaceTrack sem resposta em 50 ms/.test(linha)),
+    avisos.join('\n'));
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+});
+
+test('troca para fonte sem som corta o som antigo na hora', async () => {
+  const f = setup();
+  f.ctx.window.golive.pidForSource = async (id) => (id === 'window:2' ? 0 : 12);
+  f.ctx.currentSession.mesh.replaceLocalTrack = () => ({ tocados: 1, semCanal: [], aplicado: new Promise(() => {}) });
+  f.ctx.console = { ...console, warn() {}, info() {} };
+  await f.ctx.startShare('window:1', true, false);
+  const somAntigo = f.ctx.localStream.getAudioTracks()[0];
+  await f.ctx.swapShare('window:2', true, false);
+  assert.equal(somAntigo.readyState, 'ended', 'desligar o som nao espera ninguem');
+  assert.deepEqual(f.stopped, [12]);
+});
+
+test('aviso de som indisponivel nao se repete a cada troca para outra fonte sem som', async () => {
+  const f = setup({ windowPid: 0 });
+  f.ctx.console = { ...console, warn() {}, info() {} };
+  await f.ctx.startShare('window:1', true, false); // sem som desde o inicio
+  assert.ok(f.toasts.includes('erro.capturarSomFonte'));
+  f.toasts.length = 0;
+  await f.ctx.swapShare('window:2', true, false);
+  assert.deepEqual(f.toasts, ['sala.fonteTrocada'], 'o mesmo aviso a cada troca so cansava');
+  f.ctx.window.golive.pidForSource = async () => 12;
+  await f.ctx.swapShare('window:3', true, false); // fonte com som: zera
+  f.ctx.window.golive.pidForSource = async () => 0;
+  f.toasts.length = 0;
+  await f.ctx.swapShare('window:4', true, false);
+  assert.deepEqual(f.toasts, ['erro.capturarSomFonte'], 'depois de uma fonte com som, a falha volta a ser avisada');
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+});
+
+// Rodada 7 do Codex: a captura que esperava os senders sobrevivia a uma segunda troca.
+test('segunda troca, para fonte sem som, para na hora a captura que ainda esperava os senders', async () => {
+  const f = setup();
+  const pids = { 'window:1': 12, 'window:2': 34, 'window:3': 0 };
+  f.ctx.window.golive.pidForSource = async (id) => pids[id];
+  f.ctx.currentSession.mesh.replaceLocalTrack = () => ({ tocados: 1, semCanal: [], aplicado: new Promise(() => {}) });
+  const avisos = [];
+  f.ctx.console = { ...console, warn: (linha) => avisos.push(String(linha)), info() {} };
+  await f.ctx.startShare('window:1', true, false);
+  const somA = f.ctx.localStream.getAudioTracks()[0];
+  await f.ctx.swapShare('window:2', true, false);
+  assert.deepEqual(f.stopped, [], 'A ainda espera os senders');
+  await f.ctx.swapShare('window:3', true, false);
+  assert.equal(somA.readyState, 'ended', 'um sender preso em A seguiria mandando o som de duas fontes atras');
+  assert.deepEqual(f.stopped.slice().sort((a, b) => a - b), [12, 34], 'A e B param na hora');
+  await new Promise((resolve) => setTimeout(resolve, f.ctx.PRAZO_TROCA_AUDIO_MS + 30));
+  assert.ok(!avisos.some((linha) => /sem resposta/.test(linha)), 'o prazo de A nao dispara depois de drenado');
+});
+
+// Rodada 7 do Codex: o aviso calado ficava velho depois que o som se recuperava.
+test('som que se recupera no meio da transmissao volta a deixar a troca avisar uma falha', async () => {
+  const f = setup({ windowPid: 0 });
+  let opcoes = null;
+  f.ctx.audioCapture = { ...audioCapture, create: (o) => { opcoes = o; return audioCapture.create(o); } };
+  f.ctx.console = { ...console, warn() {}, info() {} };
+  await f.ctx.startShare('window:1', true, false);
+  assert.ok(f.toasts.includes('erro.capturarSomFonte'));
+  opcoes.onState({ status: 'active', track: null, issues: [], activeCount: 1, mode: 'process' }); // recuperou
+  f.toasts.length = 0;
+  await f.ctx.swapShare('window:2', true, false);
+  assert.deepEqual(f.toasts, ['erro.capturarSomFonte'], 'a falha nova nao pode sair calada como "fonte trocada"');
+});
+
+test('aviso calado e o do mesmo problema: causas diferentes avisam, a mesma causa nao repete', () => {
+  const f = setup();
+  const parcial = { status: 'partial', issues: ['process-refused'] }; // um processo da lista de inclusao recusou
+  const semProcesso = { status: 'unavailable', issues: ['base-refused'] }; // a janela nao tem processo de som
+  const visto = f.ctx.showShareAudioState(parcial);
+  assert.equal(visto, 'partial:process-refused');
+  assert.equal(f.ctx.showShareAudioState(semProcesso, visto), 'unavailable:base-refused');
+  assert.deepEqual(f.toasts, ['erro.capturarSomFonte', 'erro.capturarSomFonte'], 'o mesmo texto, causas diferentes');
+  assert.equal(f.ctx.showShareAudioState(semProcesso, 'unavailable:base-refused'), 'unavailable:base-refused');
+  assert.equal(f.toasts.length, 2, 'a mesma causa nao repete');
+  assert.equal(f.ctx.showShareAudioState({ status: 'active', issues: [] }, visto), null);
 });

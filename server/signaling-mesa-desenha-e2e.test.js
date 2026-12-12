@@ -185,9 +185,11 @@ function naoVaza(cliente, texto, oque) {
   // com acento no fim (o \b do JS so conhece ASCII).
   const escapado = String(texto).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const palavra = new RegExp(`(?<![\\p{L}\\p{N}])${escapado}(?![\\p{L}\\p{N}])`, 'iu');
-  const linhas = cliente.entrada.map((m) => JSON.stringify(m));
-  for (const linha of linhas) {
-    assert.equal(palavra.test(linha), false, `${oque}: "${texto}" vazou: ${linha}`);
+  for (const m of cliente.entrada) {
+    // O tipo da mensagem e vocabulario do protocolo ("mesa", "mesa-viewers"), nunca a palavra: com "mesa"
+    // entre as opcoes sorteadas, casar com ele acusava um vazamento que nao existia.
+    const conteudo = JSON.stringify(m, (chave, valor) => (chave === 'type' ? undefined : valor));
+    assert.equal(palavra.test(conteudo), false, `${oque}: "${texto}" vazou: ${JSON.stringify(m)}`);
   }
 }
 
@@ -363,4 +365,11 @@ test('timeout da escolha usa a primeira palavra, recusa cedo e nao a vaza', asyn
   } finally {
     Date.now = realAgora;
   }
+});
+
+test('naoVaza nao confunde o tipo da mensagem com a palavra: "mesa" sorteada nao acusa mesa-viewers', () => {
+  const semVazamento = { entrada: [{ type: 'mesa-viewers', peers: ['1'] }, { type: 'mesa', op: 'state', state: {} }] };
+  naoVaza(semVazamento, 'mesa', 'Bia'); // o tipo e vocabulario do protocolo, nunca a palavra
+  const vazou = { entrada: [{ type: 'mesa', op: 'state', state: { palavra: 'mesa' } }] };
+  assert.throws(() => naoVaza(vazou, 'mesa', 'Bia'), /"mesa" vazou/);
 });

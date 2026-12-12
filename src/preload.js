@@ -110,6 +110,8 @@ contextBridge.exposeInMainWorld('golive', {
     ipcRenderer.on('window:visibility-changed', (_event, visible) => callback(visible)),
 
   onSpyBack: (callback) => ipcRenderer.on('spy:back', () => callback()),
+  /** Uma janela Espiar fechou (o nome dela, golive-espiar-N): o main confirma, venha o fim de onde vier. */
+  onSpyClosed: (callback) => ipcRenderer.on('spy:closed', (_event, nome) => callback(String(nome || ''))),
 
   /** Atalhos globais disparados pelo processo principal (funcionam com a
    * janela atras do jogo). Hoje so 'toggle-pause'. */

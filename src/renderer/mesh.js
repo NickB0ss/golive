@@ -675,12 +675,12 @@
             op.at();
           }
         }
-        await negotiateOffer(pc, peerId, stream, quality, kind, Boolean(existing), op);
+        await negotiateOffer(pc, peerId, stream, quality, kind, Boolean(existing), op, options);
         return true;
       });
     }
 
-    async function negotiateOffer(pc, peerId, stream, quality, kind, renegotiate, op) {
+    async function negotiateOffer(pc, peerId, stream, quality, kind, renegotiate, op, { reservarAudio = false } = {}) {
       // Ofertar numa outConn que JA existia e renegociacao (religar a camera
       // logo depois de stopCamera, por exemplo): sem avisar, o outro lado
       // derrubaria a conexao que continua de pe deste lado. Ver ensureInConn.
@@ -695,6 +695,9 @@
         ? pc.getTransceivers().filter((t) => !t.stopped && t.receiver?.track)
         : [];
       for (const track of stream.getTracks()) {
+        // Com o som pedido, o audio fica so para depois do laco, relendo o stream (ver reservarAudio abaixo):
+        // aqui, uma track que a troca de fonte ja tirou derrubaria a oferta inteira (rodada 6 do Codex).
+        if (reservarAudio && track.kind === 'audio') continue;
         op.at('preparar transceiver');
         const paused = track.kind === 'video' && isPeerSuspended(peerId, kind);
         const idx = reusable.findIndex((t) => t.receiver.track.kind === track.kind);
@@ -733,6 +736,24 @@
           setDegradationPreference(transceiver.sender, peerId, kind);
         }
       }
+      // Som pedido: o canal de audio existe e leva a track de audio que o stream tem AGORA, mesmo nenhuma (a
+      // captura falhou no inicio, ou a troca caiu numa fonte sem som). replaceTrack nao cria canal; sem ele, o
+      // som que voltasse numa troca seguinte so alcancaria quem entrasse depois, e o relay nem teria o que
+      // repassar aos filhos (H-A6, rodada 5 do Codex). O stream e relido aqui, depois dos awaits do laco: a
+      // troca de fonte pode tirar ou por o audio no meio deles, e um retrato velho criava um segundo canal,
+      // desativava o canal como sobra ou deixava nele a track antiga, ja parada (rodada 6).
+      if (reservarAudio) {
+        const atual = stream.getTracks().find((t) => t.kind === 'audio') || null;
+        const idx = reusable.findIndex((t) => t.receiver.track.kind === 'audio');
+        if (idx < 0) {
+          pc.addTransceiver(atual || 'audio', { direction: 'sendonly', streams: [stream] });
+        } else {
+          const canal = reusable.splice(idx, 1)[0];
+          canal.direction = 'sendonly';
+          canal.sender.setStreams?.(stream);
+          if (canal.sender.track !== atual) trocarAudioDaOferta(peerId, kind, pc, canal.sender, stream, atual);
+        }
+      }
       // Sobrou transceiver sem track correspondente (a stream nova tem menos
       // midias, ou havia um empilhado por uma versao anterior): nao pode
       // seguir mandando a track velha.
@@ -751,6 +772,19 @@
       });
       op.at('enviar oferta');
       sendSignal({ type: 'offer', to: peerId, sdp: pc.localDescription, kind, renegotiate });
+    }
+
+    /** O audio do canal reservado nao segura a oferta: ela sai mesmo se o replaceTrack falhar. A falha vai para
+     * o log e, se a PC ainda e a vigente, o canal fica mudo em vez de seguir com a track anterior -- que pode ser
+     * a captura da fonte velha (rodada 6 do Codex). So enquanto o stream ainda tem esta track: se uma troca de
+     * fonte entrou no meio, o replaceTrack dela ja esta na fila e um null depois calaria o som novo. */
+    function trocarAudioDaOferta(peerId, kind, pc, sender, stream, track) {
+      sender.replaceTrack(track).catch((err) => {
+        console.warn('[mesh] canal de audio da oferta: replaceTrack falhou', peerId, kind, err?.name || err);
+        const vigente = stream.getTracks().find((t) => t.kind === 'audio') || null;
+        if (!track || vigente !== track || currentPc(peerId, kind, 'out') !== pc) return;
+        sender.replaceTrack(null).catch(() => {});
+      });
     }
 
     /** Negociacao que morreu no meio: derruba a conexao e AVISA, pra que a
@@ -1181,19 +1215,48 @@
       return Promise.resolve(demandByPc.get(currentPc(peerId, kind, 'out'))?.applied);
     }
 
+    /** O sender do canal `matchKind` da PC, mesmo esvaziado. Depois de replaceTrack(null) o sender nao tem
+     * mais track: e o receiver do mesmo transceiver que diz o tipo -- o criterio do runDemand para o video.
+     * Procurar so por sender.track perdia o canal de audio para sempre na troca de fonte seguinte (H-A6, rodada
+     * 1 do Codex). Canal parado ou desativado nao conta: replaceTrack nele nao manda nada. */
+    function senderDoCanal(pc, matchKind) {
+      const transceivers = pc.getTransceivers?.();
+      if (!transceivers) return pc.getSenders?.().find((s) => s.track?.kind === matchKind) || null;
+      const canal = transceivers.find((t) => !t.stopped && t.direction !== 'inactive' && t.sender
+        && (t.sender.track?.kind || t.receiver?.track?.kind) === matchKind);
+      return canal?.sender || null;
+    }
+
+    /** Troca a track local de `matchKind` em toda PC de saida de `kind`. Devolve quantos senders tocou, os
+     * peers cuja PC nao tem aquele canal (nasceu sem ele: so renegociando) e `aplicado`, que resolve com os
+     * peers em que o replaceTrack falhou -- quem para a track antiga espera isto antes. */
     function replaceLocalTrack(kind, matchKind, track) {
-      let tocados = 0;
+      const semCanal = [];
+      const trocas = [];
       for (const peer of peers.values()) {
         const pc = peer.outConns[kind];
         if (!pc) continue;
         // P1: trocar fonte nao pode religar video que a pausa suspendeu.
         if (matchKind === 'video' && peer.suspended?.[kind]) continue;
-        const sender = pc.getSenders().find((s) => s.track?.kind === matchKind);
-        if (!sender) continue;
-        sender.replaceTrack(track || null).catch(() => {});
-        tocados += 1;
+        const sender = senderDoCanal(pc, matchKind);
+        if (!sender) {
+          semCanal.push(peer.id);
+          continue;
+        }
+        // Na hora, e nao numa microtarefa: quem chama para a captura antiga logo em seguida (rodada 6 do Codex).
+        let pendente;
+        try {
+          pendente = Promise.resolve(sender.replaceTrack(track || null));
+        } catch (err) {
+          pendente = Promise.reject(err);
+        }
+        trocas.push(pendente.then(() => null, (err) => {
+          console.warn('[mesh] trocar track local falhou', peer.id, kind, matchKind, err?.name || err);
+          return peer.id;
+        }));
       }
-      return tocados;
+      const aplicado = Promise.all(trocas).then((falhas) => falhas.filter((id) => id != null));
+      return { tocados: trocas.length, semCanal, aplicado };
     }
 
     /** Quem, entre os peers pra quem estamos ENVIANDO aquele kind, esta de

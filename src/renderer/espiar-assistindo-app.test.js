@@ -24,7 +24,7 @@ function setup({ visivel, espiado }) {
     parseKind, KINDS: ['screen', 'camera'], String,
     currentSession: { mesh: { receivingFrom: () => receiving }, sig: { isOpen: () => true, send: (m) => messages.push(m) } },
     isAppWatching: () => visivel,
-    ui: { grid: { spiedTileId: () => espiado } },
+    ui: { grid: { isSpied: (id) => [].concat(espiado ?? []).includes(id) } },
     lastViewStateSent: new Map(), folhaAssistindo: () => false, wantsMedia: () => true, mesaView: null,
     tetoRecebido: { larguraEscolhida: () => null, combinar: () => null },
     encodeHealthForInput: () => null, receiveHealthForInput: () => null, relayLoad: () => 0,
@@ -54,4 +54,11 @@ test('sem Espiar e janela coberta: ninguem assistido', () => {
   const { por } = setup({ visivel: false, espiado: null });
   assert.equal(por('a', 'camera').watching, false);
   assert.equal(por('a', 'screen').watching, false);
+});
+
+test('janela coberta: com duas telas no Espiar, as duas seguem assistidas', () => {
+  const { por } = setup({ visivel: false, espiado: ['a', 'cam-b'] });
+  assert.equal(por('a', 'screen').watching, true);
+  assert.equal(por('b', 'camera').watching, true);
+  assert.equal(por('a', 'camera').watching, false);
 });

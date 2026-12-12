@@ -320,3 +320,17 @@ test('P4.4: linha [diag] nativo-tela a cada 10 s por sessao, com o que o decoder
   assert.match(linhas[0], /tile=5 sessao=7 recebidos=\d+ decodificados=\d+ na_tela=\d+ /);
   assert.match(linhas[0], /descartados=0 sem_referencia=0 fila_cheia=0 erros=0 keyframes_pedidos=0/);
 });
+
+test('cobertura de relay: o nativo so dispensa o WebRTC se os filhos dele tambem recebem o nativo', async () => {
+  // Um relay coberto ainda precisa do video WebRTC pra repassar a uma folha sem nativo (cliente sem
+  // decoder, ou nativo que caiu). Sem isto a folha ficaria sem imagem.
+  const { sala } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3', '4'] });
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '2' });
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 102, peerId: '3' });
+  assert.equal(sala.dispensaWebrtc('2'), true, 'coberto e sem filhos');
+  assert.equal(sala.dispensaWebrtc('2', ['3']), true, 'filho coberto');
+  assert.equal(sala.dispensaWebrtc('2', ['3', '4']), false, 'um filho sem nativo');
+  assert.equal(sala.dispensaWebrtc('4'), false, 'sem nativo');
+  assert.equal(sala.dispensaWebrtc(2, [3]), true, 'id numerico vale como texto');
+});

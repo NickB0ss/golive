@@ -12,7 +12,7 @@ const { app, BrowserWindow, desktopCapturer, session, ipcMain, screen, shell, gl
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { clampBounds, parseStoredBounds } = require('./main/spywin');
+const { clampBounds, parseStoredBounds, posicaoLivre } = require('./main/spywin');
 const { normalizarConsoleMessage } = require('./main/consolelog');
 const { aplicarFlagsChromium } = require('./main/chromiumflags');
 const { runtimeInfo } = require('./main/runtime-info');
@@ -84,8 +84,14 @@ let selectedSourceId = null;
  * startShare em app.js) -- a captura por processo (excluir/incluir o
  * Discord, ou audio so de uma janela) roda por fora, via o addon nativo. */
 let audioMode = 'system';
-let spyWin = null;
+// Janelas Espiar abertas: uma por tile espiado (12/2026; antes era uma so). O renderer limita a quantas
+// (espiar.js, SPY_MAX); o main confere o mesmo teto ao criar.
+const spyWins = new Set();
+const SPY_MAX_JANELAS = 4;
 let spyBoundsTimer = null;
+// O renderer da a cada janela um nome proprio (golive-espiar-N); 'golive-espiar' e o nome de antes.
+const NOME_JANELA_ESPIAR = /^golive-espiar(?:-\d{1,9})?$/;
+const ehJanelaEspiar = (frameName) => NOME_JANELA_ESPIAR.test(String(frameName || ''));
 
 function spyFallbackBounds() {
   const workArea = screen.getPrimaryDisplay().workArea;
@@ -106,7 +112,13 @@ function loadSpyBounds() {
   }
 }
 
-function saveSpyBounds() {
+/** Onde a proxima Espiar nasce: a geometria salva, ou a vaga mais proxima dela se ja houver uma la. */
+function spyBoundsForNew() {
+  const abertas = [...spyWins].filter((w) => !w.isDestroyed()).map((w) => w.getBounds());
+  return posicaoLivre(loadSpyBounds(), abertas, screen.getAllDisplays(), spyFallbackBounds());
+}
+
+function saveSpyBounds(spyWin) {
   if (!spyWin || spyWin.isDestroyed()) return;
   try {
     fs.writeFileSync(spyBoundsPath(), JSON.stringify(spyWin.getBounds()), 'utf8');
@@ -115,11 +127,11 @@ function saveSpyBounds() {
   }
 }
 
-function destroySpyWindow() {
+function destroySpyWindows() {
   clearTimeout(spyBoundsTimer);
   spyBoundsTimer = null;
-  if (spyWin && !spyWin.isDestroyed()) spyWin.destroy();
-  spyWin = null;
+  for (const spyWin of spyWins) if (!spyWin.isDestroyed()) spyWin.destroy();
+  spyWins.clear();
 }
 
 /** Addon nativo (WASAPI Process Loopback) pra capturar/excluir o audio de
@@ -249,7 +261,7 @@ const updatePolicy = createUpdatePolicy();
 const { setupLogger } = require('./main/logger');
 const { criarLogSala } = require('./main/logsala');
 const { criarDiagQueda, motivoDaQueda } = require('./main/quedadiag');
-const { criarVigiaTrava } = require('./main/travadiag');
+const { criarVigiaTrava, cronometrar } = require('./main/travadiag');
 const { thumbnailDataUrl } = require('./main/thumbs');
 const { mergeSourceDisplays, boundsFor } = require('./main/overlay');
 const { friendlySourceNames } = require('./main/sourcename');
@@ -571,11 +583,11 @@ function createWindow() {
       shell.openExternal(externo).catch((err) => logger.error('link do player nao abriu:', err?.message || err));
       return { action: 'deny' };
     }
-    if (details.frameName !== 'golive-espiar' || details.url !== spyUrl) return { action: 'deny' };
+    if (!ehJanelaEspiar(details.frameName) || details.url !== spyUrl) return { action: 'deny' };
     return {
       action: 'allow',
       overrideBrowserWindowOptions: {
-        ...loadSpyBounds(),
+        ...spyBoundsForNew(),
         frame: false,
         alwaysOnTop: true,
         resizable: true,
@@ -595,22 +607,33 @@ function createWindow() {
   // Com um `_event` a mais, details chegava undefined e o main lancava
   // uncaughtException a cada Espiar aberta (log de 2026-09-15, 21:49:13).
   win.webContents.on('did-create-window', (child, details) => {
-    if (details.frameName !== 'golive-espiar') return;
+    if (!ehJanelaEspiar(details.frameName)) return;
     lockNavigation(child.webContents, spyUrl);
     child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    destroySpyWindow();
-    spyWin = child;
+    spyWins.add(child);
+    // Acima do teto, a mais antiga sai (o renderer ja fecha a dele; isto so pega janela perdida). close(), e
+    // nao destroy(): o pagehide dela avisa o renderer, que para de conta-la como espiada.
+    for (const antiga of spyWins) {
+      if (spyWins.size <= SPY_MAX_JANELAS) break;
+      spyWins.delete(antiga);
+      if (!antiga.isDestroyed()) antiga.close();
+    }
     // Mesmo nivel do rabisco: janela comum fica atras de jogo sem borda.
-    spyWin.setAlwaysOnTop(true, 'screen-saver');
-    spyWin.setMenuBarVisibility(false);
+    child.setAlwaysOnTop(true, 'screen-saver');
+    child.setMenuBarVisibility(false);
+    // A geometria salva e a da ultima janela que a pessoa mexeu: e la que a proxima nasce.
     const scheduleSave = () => {
       clearTimeout(spyBoundsTimer);
-      spyBoundsTimer = setTimeout(saveSpyBounds, 400);
+      spyBoundsTimer = setTimeout(() => saveSpyBounds(child), 400);
     };
-    spyWin.on('move', scheduleSave);
-    spyWin.on('resize', scheduleSave);
-    spyWin.on('closed', () => {
-      if (spyWin === child) spyWin = null;
+    child.on('move', scheduleSave);
+    child.on('resize', scheduleSave);
+    // A confirmacao de fechamento vem daqui, e nao so do pagehide da pagina: uma Espiar que falhasse antes
+    // de instalar o pagehide deixava o tile "espiado" (e o encoder dele ligado) -- rodada 4 do Codex.
+    const nome = details.frameName;
+    child.on('closed', () => {
+      spyWins.delete(child);
+      if (win && !win.isDestroyed()) win.webContents.send('spy:closed', nome);
     });
   });
   ipcMain.on('spy:back', () => {
@@ -627,7 +650,7 @@ function createWindow() {
   // skipTaskbar). Ela morre junto com a principal, sempre.
   win.on('closed', () => {
     destroyOverlayWindow();
-    destroySpyWindow();
+    destroySpyWindows();
     forceStopKeepAwake();
   });
   // No logoff/desligamento do Windows o Electron pode morrer sem before-quit
@@ -681,6 +704,8 @@ function createWindow() {
     passos: [
       ['capturas', () => pararCapturasDe(activeCaptures, capturaDonos, principal)],
       ['overlay', () => destroyOverlayWindow()],
+      // A pagina nova nao sabe das janelas Espiar da anterior: ficariam por cima, congeladas.
+      ['espiar', () => destroySpyWindows()],
       ['servidor', () => {
         discovery.stopAdvertising();
         return closeEmbeddedServerComPrazo({ migrate: true });
@@ -1170,7 +1195,7 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
   destroyOverlayWindow();
-  destroySpyWindow();
+  destroySpyWindows();
   // Ultima linha da sessao: depois disto o logger vira no-op de arquivo (o
   // console segue), entao um handler atrasado nao lanca nem escreve num fd
   // fechado.
@@ -1696,9 +1721,13 @@ ipcMain.handle('logs:openFolder', () => {
 // Enumeracao valida vazia e falha de API sao resultados diferentes; nenhum
 // deles autoriza ampliar uma captura de janela para o sistema inteiro.
 
+// O addon de audio roda sincrono no main, junto com a sala e o log: chamada que demora vira linha
+// `[diag] main: <chamada> levou N ms` (src/main/travadiag.js), para o "main travou" dizer quem foi.
+const noMain = (nome, fn) => cronometrar(nome, fn, { log: (s) => logger.log(s) });
+
 ipcMain.handle('audio:findDiscordPid', () => {
   if (!audioAddon) return 0;
-  return audioAddon.findDiscordRootPid();
+  return noMain('audio.findDiscordRootPid', () => audioAddon.findDiscordRootPid());
 });
 
 ipcMain.handle('audio:getOwnPid', () => {
@@ -1712,7 +1741,7 @@ ipcMain.handle('audio:getOwnPid', () => {
 ipcMain.handle('audio:listRenderPids', () => {
   if (!audioAddon) return { ok: false, error: 'indisponivel' };
   try {
-    return { ok: true, items: audioAddon.listAudioRenderPids() };
+    return { ok: true, items: noMain('audio.listAudioRenderPids', () => audioAddon.listAudioRenderPids()) };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -1724,7 +1753,7 @@ ipcMain.handle('audio:listRenderPids', () => {
 ipcMain.handle('audio:listProcessNames', () => {
   if (!audioAddon) return { ok: false, error: 'indisponivel' };
   try {
-    return { ok: true, items: audioAddon.listProcessNames() };
+    return { ok: true, items: noMain('audio.listProcessNames', () => audioAddon.listProcessNames()) };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -1736,7 +1765,7 @@ ipcMain.handle('audio:pidForSource', (_event, sourceId) => {
   const match = /^window:(-?\d+):/.exec(sourceId);
   if (!match) return 0;
   try {
-    return audioAddon.pidForWindowHandle(Number(match[1]));
+    return noMain('audio.pidForWindowHandle', () => audioAddon.pidForWindowHandle(Number(match[1])));
   } catch {
     return 0;
   }
@@ -1750,11 +1779,42 @@ ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
     const sender = event.sender;
     let settled = false;
 
+    // Descartar o passado e preferivel a deixar a conversa inteira atrasar. Vem da fila nativa limitada
+    // ao mesmo horizonte do buffer WASAPI: e o main que atrasou. Vai pro logger (o console do main nao
+    // chega aos arquivos de log), com o total desde o inicio da captura e no maximo uma linha a cada
+    // 10 s -- uma escrita sincrona por chunk pesaria justo quando o main ja esta atrasado.
+    // Descarte dentro da janela sai no fim dela: senao o ultimo lote so aparecia no proximo descarte, que
+    // podia nunca vir (revisao do Codex, 12/2026).
+    let perdidos = 0;
+    let avisados = 0;
+    let ultimoAvisoDescarte = -Infinity;
+    let timerDescarte = null;
+    // O saldo da janela sai mesmo com a captura ja parada (sao quatro caminhos de parada), marcado como tal
+    // para ninguem ler um atraso de agora (rodada 4 do Codex).
+    const avisarDescarte = (sampleRate, encerrada = false) => {
+      ultimoAvisoDescarte = Date.now();
+      avisados = perdidos;
+      const ms = Math.round((perdidos / (sampleRate || 48000)) * 1000);
+      if (encerrada) {
+        logger.log(`[som] captura nativa ${captureId} (encerrada): ${perdidos} quadros descartados (${ms} ms)`);
+        return;
+      }
+      logger.log(`[som] captura nativa ${captureId}: main atrasado, ${perdidos} quadros descartados (${ms} ms)`);
+    };
     const onData = (samples, channels, sampleRate, droppedFrames = 0) => {
       if (sender.isDestroyed() || !activeCaptures.has(captureId)) return;
-      // Descartar o passado e preferivel a deixar a conversa inteira atrasar.
-      // Vem da fila nativa limitada ao mesmo horizonte do buffer WASAPI.
-      if (droppedFrames) console.warn(`[som] captura nativa atrasou; descartou ${droppedFrames} frame(s) antigos`);
+      if (droppedFrames) {
+        perdidos += droppedFrames;
+        const espera = ultimoAvisoDescarte + 10000 - Date.now();
+        if (espera <= 0) avisarDescarte(sampleRate);
+        else if (!timerDescarte) {
+          timerDescarte = setTimeout(() => {
+            timerDescarte = null;
+            if (perdidos > avisados) avisarDescarte(sampleRate, !activeCaptures.has(captureId));
+          }, espera);
+          timerDescarte.unref?.();
+        }
+      }
       sender.send('audio:chunk', captureId, samples, channels, sampleRate);
     };
     const onReady = (ok, message) => {
@@ -1763,7 +1823,7 @@ ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
         const capture = activeCaptures.get(captureId);
         if (!capture) return; // parada deliberada ou evento terminal duplicado
         activeCaptures.delete(captureId);
-        try { capture.stop(); } catch { /* thread ja encerrada */ }
+        try { noMain(`audio.pararCaptura ${captureId}`, () => capture.stop()); } catch { /* thread ja encerrada */ }
         if (!sender.isDestroyed()) sender.send('audio:ended', captureId, message);
         return;
       }
@@ -1777,7 +1837,8 @@ ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
     };
 
     try {
-      const capture = new audioAddon.LoopbackCapture(pid, !!exclude, onData, onReady);
+      const capture = noMain('audio.iniciarCaptura',
+        () => new audioAddon.LoopbackCapture(pid, !!exclude, onData, onReady));
       activeCaptures.set(captureId, capture);
       capturaDonos.set(capture, sender);
     } catch (err) {
@@ -1791,7 +1852,7 @@ ipcMain.handle('audio:stopCapture', (_event, captureId) => {
   if (!capture) return true;
   activeCaptures.delete(captureId);
   try {
-    capture.stop();
+    noMain(`audio.pararCaptura ${captureId}`, () => capture.stop());
   } catch {
     /* ja parada */
   }

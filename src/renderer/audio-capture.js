@@ -92,6 +92,15 @@
     }
   }
 
+  // Lista de inclusao (logs de 12/2026). A enumeracao so devolve sessoes ATIVAS, e muitos programas param
+  // o fluxo entre um som e outro: derrubar a captura no primeiro instante calado e so religar no proximo
+  // poll cortava ate 5 s de som a cada vez (52 capturas novas numa transmissao continua de 117 min). A
+  // captura de um processo vivo e permitido fica ate CAPTURA_OCIOSA_MS sem sessao ativa; calado, o addon
+  // nao recebe pacote e quase nao custa. Uma varredura que falha tambem nao derruba nada sozinha: so
+  // FALHAS_ENUMERACAO_MAX seguidas (~15 s), porque as capturas vivas ja passaram pela exclusao.
+  const CAPTURA_OCIOSA_MS = 60000;
+  const FALHAS_ENUMERACAO_MAX = 3;
+
   // Adaptadores ficam fora deste modulo: Web Audio, IPC e relogio sao
   // injetados. Active significa ativacao aceita, nunca som audivel confirmado.
   function create(options) {
@@ -99,6 +108,11 @@
     const controller = new AbortController();
     const captures = new Map();
     const failures = new Map();
+    const ociosoDesde = new Map(); // pid -> quando a sessao dele deixou de aparecer ativa
+    const identidades = new Map(); // pid -> 'nome|ppid' na ativacao: PID reaproveitado nao herda a captura
+    const agora = options.agora || (() => Date.now());
+    let varreduraBoa = false;
+    let falhasSeguidas = 0;
     let graph = null;
     let stopped = false;
     let timer = null;
@@ -115,6 +129,8 @@
     function clearCaptures() {
       const previous = [...captures.values()];
       captures.clear();
+      ociosoDesde.clear();
+      identidades.clear();
       for (const capture of previous) capture.stop();
     }
     function disposeGraph() {
@@ -145,6 +161,8 @@
     function ended(pid, capture) {
       if (!continueOrStop() || captures.get(pid) !== capture) return;
       captures.delete(pid);
+      ociosoDesde.delete(pid);
+      identidades.delete(pid);
       capture.stop();
       failures.set(pid, strategy.mode === 'include-list' ? 'process-refused'
         : pid === strategy.basePid ? 'base-failed' : 'discord-refused');
@@ -189,34 +207,119 @@
         }
       } catch (error) {
         if (!continueOrStop()) return state;
-        // Sem um snapshot valido, nao podemos garantir as exclusoes.
+        falhasSeguidas += 1;
+        // Sem um snapshot valido, nao da para ativar nada novo. As capturas vivas ja passaram pela exclusao
+        // e seguem ate FALHAS_ENUMERACAO_MAX falhas seguidas; antes da primeira varredura boa, nada segue.
+        if (varreduraBoa && falhasSeguidas < FALHAS_ENUMERACAO_MAX) {
+          const motivo = error?.message || error;
+          console.warn(`[audio] varredura da lista falhou (${falhasSeguidas}/${FALHAS_ENUMERACAO_MAX}): ${motivo}`);
+          return state;
+        }
         clearCaptures();
         return publish('unavailable', ['enumeration-failed']);
       }
+      varreduraBoa = true;
+      falhasSeguidas = 0;
       const { renderPids, processes, ownPid } = snapshot;
       const excluded = pidTreeSet(ownPid, processes);
       for (const process of processes) {
         if (!/^discord.*\.exe$/i.test(process.name || '')) continue;
         for (const pid of pidTreeSet(process.pid, processes)) excluded.add(pid);
       }
+      const porPid = new Map(processes.map((process) => [process.pid, process]));
+      const identidade = (pid) => `${porPid.get(pid)?.name || ''}|${porPid.get(pid)?.ppid ?? ''}`;
+      // O loopback leva a ARVORE do PID (INCLUDE_TARGET_PROCESS_TREE): um processo cuja arvore contem o
+      // GoLive ou o Discord traria a sala de volta, entao nao entra -- nem como pai de quem toca.
+      const arvoreSegura = (pid) => [...pidTreeSet(pid, processes)].every((p) => !excluded.has(p));
+      // Primeiro ancestral de `pid` que esta em `conjunto`, ou null (a cadeia de ppid pode ter ciclo).
+      const ancestralEm = (pid, conjunto) => {
+        const vistos = new Set([pid]);
+        for (let p = porPid.get(pid)?.ppid; p && !vistos.has(p); p = porPid.get(p)?.ppid) {
+          if (conjunto.has(p)) return p;
+          vistos.add(p);
+        }
+        return null;
+      };
       // PID que ja morreu entre as duas enumeracoes nao pode ser ativado.
-      const present = new Set(processes.map((process) => process.pid));
-      const wanted = new Set(renderPids.filter((pid) => pid && present.has(pid) && !excluded.has(pid)));
+      const tocando = new Set(renderPids.filter((pid) => pid && porPid.has(pid) && arvoreSegura(pid)));
+      // Captura viva: morto, PID reaproveitado por outro programa ou arvore que passou a conter um excluido
+      // saem ja. Calada fica ate CAPTURA_OCIOSA_MS (ver o topo); conta como em uso enquanto alguem da arvore
+      // dela toca (um jogo cujo som passou do lancador para o filho).
+      const saidas = [];
+      const wanted = new Set(tocando);
+      const t = agora();
+      for (const pid of captures.keys()) {
+        if (!porPid.has(pid) || identidades.get(pid) !== identidade(pid)) saidas.push([pid, 'fim']);
+        else if (!arvoreSegura(pid)) saidas.push([pid, 'excluido']);
+        else if (tocando.has(pid) || [...tocando].some((p) => ancestralEm(p, new Set([pid])) !== null)) {
+          ociosoDesde.delete(pid);
+          wanted.add(pid);
+        } else {
+          if (!ociosoDesde.has(pid)) ociosoDesde.set(pid, t);
+          if (t - ociosoDesde.get(pid) < CAPTURA_OCIOSA_MS) wanted.add(pid);
+          else saidas.push([pid, 'calado']);
+        }
+      }
+      // Sem sobreposicao: quem tem um ancestral no conjunto ja esta na captura dele. Ancestral recusado nesta
+      // varredura nao cobre ninguem: ai os descendentes dele sao tentados no lugar (senao o ramo ficava mudo
+      // enquanto o WASAPI recusasse o pai -- rodada 4 do Codex).
+      const recusados = new Set();
+      const topos = () => {
+        const validos = new Set([...wanted].filter((pid) => !recusados.has(pid)));
+        return [...validos].filter((pid) => ancestralEm(pid, validos) === null);
+      };
+      const final = new Set(topos());
       for (const pid of failures.keys()) {
-        if (!wanted.has(pid)) failures.delete(pid);
+        if (!final.has(pid)) failures.delete(pid);
       }
-      for (const [pid, capture] of captures) {
-        if (wanted.has(pid)) continue;
+      const soltar = (pid, motivo) => {
+        const capture = captures.get(pid);
         captures.delete(pid);
-        capture.stop();
-      }
+        ociosoDesde.delete(pid);
+        identidades.delete(pid);
+        capture?.stop();
+        if (motivo) saidas.push([pid, motivo]);
+      };
+      for (const [pid] of saidas) soltar(pid);
       let refused = 0;
-      for (const pid of wanted) {
-        if (captures.has(pid)) continue;
-        try {
-          if (!await addProcess(pid, false)) refused += 1;
-        } catch { refused += 1; }
-        if (!continueOrStop()) return state;
+      const entradas = [];
+      // Uma tentativa por PID por varredura: uma captura que terminasse sozinha durante as ativacoes nao
+      // pode prender o laco.
+      const tentados = new Set();
+      const falta = (pid) => !captures.has(pid) && !tentados.has(pid);
+      for (let pendentes = topos(); pendentes.some(falta); pendentes = topos()) {
+        for (const pid of pendentes) {
+          if (!falta(pid)) continue;
+          tentados.add(pid);
+          let ok = false;
+          try {
+            ok = await addProcess(pid, false);
+          } catch { ok = false; }
+          if (!continueOrStop()) return state;
+          entradas.push([pid, ok ? 'ok' : 'recusado']);
+          if (!ok) {
+            refused += 1;
+            recusados.add(pid);
+            continue;
+          }
+          identidades.set(pid, identidade(pid));
+          // Liga antes de soltar, por ramo: o descendente que este passou a cobrir sai ja, sem esperar as
+          // outras ativacoes. O que ele ainda tem no anel (~80 ms) cobre a partida do ancestral.
+          const este = new Set([pid]);
+          for (const outro of [...captures.keys()]) {
+            if (outro !== pid && ancestralEm(outro, este) !== null) soltar(outro, 'coberto');
+          }
+        }
+      }
+      // Resto de varredura antiga: captura com um ancestral tambem capturado poria o som dela duas vezes.
+      for (const pid of [...captures.keys()]) {
+        if (ancestralEm(pid, new Set(captures.keys())) !== null) soltar(pid, 'coberto');
+      }
+      // Uma linha por mudanca: o log passa a dizer quando e por que o som de um processo saiu ou voltou.
+      if (saidas.length || entradas.length) {
+        const mudancas = [...entradas.map(([p, r]) => `+${p}${r === 'ok' ? '' : ` ${r}`}`),
+          ...saidas.map(([p, r]) => `-${p} ${r}`)].join(', ');
+        console.info(`[audio] lista de inclusao: ${mudancas}; ${captures.size} captura(s) ativa(s)`);
       }
       if (refused) return publish(captures.size ? 'partial' : 'unavailable', ['process-refused']);
       if (failures.size) return publishCaptureHealth();

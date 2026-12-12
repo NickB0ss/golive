@@ -391,9 +391,12 @@ function fakeRenegotiablePc(transceivers) {
     localDescription: null,
     getTransceivers: () => transceivers,
     getSenders: () => transceivers.map((t) => t.sender),
-    addTransceiver(track) {
+    addTransceiver(trackOuKind, init = {}) {
       this.added += 1;
-      const t = fakeTransceiver(track.kind, track);
+      const vazio = typeof trackOuKind === 'string';
+      const t = fakeTransceiver(vazio ? trackOuKind : trackOuKind.kind, vazio ? null : trackOuKind);
+      if (init.direction) t.direction = init.direction;
+      t.streams = init.streams;
       transceivers.push(t);
       return t;
     },
@@ -493,17 +496,17 @@ test('replaceLocalTrack troca video normal, preserva pausa e sempre troca audio'
   const novoVideo = { kind: 'video' };
   const novoAudio = { kind: 'audio' };
 
-  assert.equal(mesh.replaceLocalTrack('screen', 'video', novoVideo), 1);
+  assert.equal(mesh.replaceLocalTrack('screen', 'video', novoVideo).tocados, 1);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(video.track, novoVideo);
 
   mesh.setPeerDemand('7', 'screen', false);
   // `suspended` e gravado na hora, entao a guarda de P1 vale mesmo antes de
   // o replaceTrack da suspensao ter sido aplicado.
-  assert.equal(mesh.replaceLocalTrack('screen', 'video', { kind: 'video' }), 0);
+  assert.equal(mesh.replaceLocalTrack('screen', 'video', { kind: 'video' }).tocados, 0);
   await settled(mesh);
   assert.equal(video.track, null, 'P1: troca nao reativa peer pausado');
-  assert.equal(mesh.replaceLocalTrack('screen', 'audio', novoAudio), 1);
+  assert.equal(mesh.replaceLocalTrack('screen', 'audio', novoAudio).tocados, 1);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(audio.track, novoAudio);
 });
@@ -1922,4 +1925,220 @@ test('so quem oferta reinicia o ICE, e voltar antes de 1 s nao reinicia nada (C5
 
   delete global.RTCPeerConnection;
   delete global.RTCRtpSender;
+});
+
+// H-A6 (rodada 1 do Codex): audio -> null -> audio tocava zero senders na segunda troca.
+test('replaceLocalTrack: o canal de audio esvaziado segue achavel; PC sem canal vem em semCanal', async () => {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  mesh.addPeer('8', 'Carla');
+  const audio7 = fakeTransceiver('audio', { kind: 'audio' });
+  mesh.peers.get('7').outConns.screen = fakeRenegotiablePc([fakeTransceiver('video', { kind: 'video' }), audio7]);
+  mesh.peers.get('8').outConns.screen = fakeRenegotiablePc([fakeTransceiver('video', { kind: 'video' })]);
+  let troca = mesh.replaceLocalTrack('screen', 'audio', null); // a troca em que o audio da fonte nova falhou
+  assert.deepEqual(await troca.aplicado, []);
+  assert.equal(audio7.sender.track, null);
+  const novo = { kind: 'audio' };
+  troca = mesh.replaceLocalTrack('screen', 'audio', novo); // a seguinte, ja com som
+  assert.equal(troca.tocados, 1, 'o sender sem track continua sendo o canal de audio');
+  assert.deepEqual(troca.semCanal, ['8'], 'a PC que nasceu sem audio nao tem canal: replaceTrack nao resolve');
+  assert.deepEqual(await troca.aplicado, []);
+  assert.equal(audio7.sender.track, novo);
+});
+
+test('replaceLocalTrack: canal desativado conta como sem canal e a rejeicao aparece em aplicado', async () => {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  mesh.addPeer('8', 'Carla');
+  const inativo = fakeTransceiver('audio', null);
+  inativo.direction = 'inactive';
+  const recusa = fakeTransceiver('audio', { kind: 'audio' });
+  recusa.sender.replaceTrack = () => Promise.reject(Object.assign(new Error('fechou'), { name: 'InvalidStateError' }));
+  mesh.peers.get('7').outConns.screen = fakeRenegotiablePc([inativo]);
+  mesh.peers.get('8').outConns.screen = fakeRenegotiablePc([recusa]);
+  const avisos = [];
+  const warn = console.warn;
+  console.warn = (...args) => avisos.push(args.join(' '));
+  try {
+    const troca = mesh.replaceLocalTrack('screen', 'audio', { kind: 'audio' });
+    assert.deepEqual(troca.semCanal, ['7']);
+    assert.equal(troca.tocados, 1);
+    assert.deepEqual(await troca.aplicado, ['8']);
+  } finally {
+    console.warn = warn;
+  }
+  assert.ok(avisos.some((linha) => /trocar track local falhou 8 screen audio InvalidStateError/.test(linha)), avisos);
+});
+
+// H-A6, rodada 5 do Codex: som pedido sem track de audio no momento da oferta (a captura falhou no inicio,
+// ou a troca caiu numa fonte sem som). replaceTrack nao cria canal: sem a reserva, o som que voltasse numa
+// troca seguinte so alcancaria quem entrasse depois.
+test('som pedido sem track de audio: a oferta leva um canal de audio sendonly vazio', async () => {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const pc = fakeRenegotiablePc([]);
+  mesh.peers.get('7').outConns.screen = pc;
+  const stream = { getTracks: () => [{ kind: 'video', id: 'v' }] };
+  await mesh.offerTo('7', stream, QUALIDADE_REUSO, 'screen', { reservarAudio: true });
+  const canal = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+  assert.ok(canal, 'o canal de audio vai na oferta');
+  assert.equal(canal.direction, 'sendonly');
+  assert.equal(canal.sender.track, null);
+  assert.deepEqual(canal.streams, [stream], 'no stream do video: quem recebe (e o relay) ganha as duas juntas');
+  const som = { kind: 'audio' };
+  const troca = mesh.replaceLocalTrack('screen', 'audio', som);
+  assert.deepEqual(troca.semCanal, []);
+  await troca.aplicado;
+  assert.equal(canal.sender.track, som, 'o som que chega depois so faz replaceTrack');
+});
+
+test('renegociar sem track de audio, com som pedido, preserva o canal em vez de desativa-lo', async () => {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const audio = fakeTransceiver('audio', { kind: 'audio', id: 'a-velho' });
+  const pc = fakeRenegotiablePc([fakeTransceiver('video', { kind: 'video', id: 'v' }), audio]);
+  mesh.peers.get('7').outConns.screen = pc;
+  const stream = { getTracks: () => [{ kind: 'video', id: 'v2' }] };
+  await mesh.offerTo('7', stream, QUALIDADE_REUSO, 'screen', { reservarAudio: true });
+  assert.equal(pc.added, 0, 'reaproveita o canal em vez de empilhar outro');
+  assert.equal(audio.direction, 'sendonly');
+  assert.equal(audio.sender.track, null, 'a track velha, que saiu do stream, para de ir');
+});
+
+test('sem som pedido, a oferta continua so com as tracks do stream', async () => {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const pc = fakeRenegotiablePc([]);
+  mesh.peers.get('7').outConns.screen = pc;
+  await mesh.offerTo('7', { getTracks: () => [{ kind: 'video', id: 'v' }] }, QUALIDADE_REUSO, 'screen');
+  assert.deepEqual(pc.getTransceivers().map((t) => t.receiver.track.kind), ['video']);
+});
+
+// Rodada 6 do Codex: a troca de fonte pode tirar ou por o audio do stream durante os awaits da reoferta.
+function reofertaComTrocaNoMeio(tracksIniciais, trocar) {
+  const mesh = createMesh({ send() {}, onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const video = fakeTransceiver('video', { kind: 'video', id: 'v' });
+  const audio = fakeTransceiver('audio', tracksIniciais.audioNoSender);
+  const pc = fakeRenegotiablePc([video, audio]);
+  mesh.peers.get('7').outConns.screen = pc;
+  const tracks = tracksIniciais.stream.slice();
+  video.sender.replaceTrack = function (next) {
+    trocar(tracks, audio); // a troca de fonte roda enquanto a oferta espera o canal de video
+    this.track = next;
+    return Promise.resolve();
+  };
+  const oferta = mesh.offerTo('7', { getTracks: () => tracks.slice() }, QUALIDADE_REUSO, 'screen',
+    { reservarAudio: true });
+  return { oferta, pc, audio };
+}
+
+test('audio que sai do stream no meio da reoferta nao cria um segundo canal de audio', async () => {
+  const somVelho = { kind: 'audio', id: 'a' };
+  const f = reofertaComTrocaNoMeio({ stream: [somVelho, { kind: 'video', id: 'v2' }], audioNoSender: somVelho },
+    (tracks, audio) => {
+      tracks.splice(tracks.indexOf(somVelho), 1); // a fonte nova nao tem som
+      audio.sender.track = null; // o replaceLocalTrack(null) da troca
+    });
+  await f.oferta;
+  assert.equal(f.pc.added, 0, 'o canal reaproveitado continua sendo o unico de audio');
+  assert.equal(f.audio.direction, 'sendonly');
+  assert.equal(f.audio.sender.track, null);
+});
+
+test('audio que volta ao stream no meio da reoferta fica no canal, sem virar sobra desativada', async () => {
+  const somNovo = { kind: 'audio', id: 'a2' };
+  const f = reofertaComTrocaNoMeio({ stream: [{ kind: 'video', id: 'v2' }], audioNoSender: null },
+    (tracks, audio) => {
+      tracks.push(somNovo); // a troca seguinte trouxe o som
+      audio.sender.track = somNovo; // o replaceLocalTrack achou o canal, ainda sendonly
+    });
+  await f.oferta;
+  assert.equal(f.audio.direction, 'sendonly', 'desativado, o som novo nao saia para esse espectador');
+  assert.equal(f.audio.sender.track, somNovo);
+  assert.equal(f.pc.added, 0);
+});
+
+test('troca de fonte no meio da reoferta: o canal de audio termina com o som novo, nao o antigo', async () => {
+  const somVelho = { kind: 'audio', id: 'a' };
+  const somNovo = { kind: 'audio', id: 'a2' };
+  const f = reofertaComTrocaNoMeio({ stream: [{ kind: 'video', id: 'v2' }, somVelho], audioNoSender: null },
+    (tracks, audio) => {
+      tracks.splice(tracks.indexOf(somVelho), 1, somNovo);
+      audio.sender.track = somNovo;
+    });
+  await f.oferta;
+  assert.equal(f.audio.sender.track, somNovo, 'o laco reinstalava a track antiga, ja parada pela troca');
+  assert.equal(f.pc.added, 0);
+});
+
+// Rodada 6 do Codex: com o som pedido, o audio nao pode derrubar a reoferta, e a falha nao pode sumir.
+test('com o som pedido, a falha ao por a track no canal de audio nao derruba a reoferta', async () => {
+  const sent = [];
+  const mesh = createMesh({ send: (m) => sent.push(m), onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const audio = fakeTransceiver('audio', { kind: 'audio', id: 'velho' });
+  audio.sender.replaceTrack = function (next) {
+    if (next) return Promise.reject(Object.assign(new Error('recusou'), { name: 'InvalidModificationError' }));
+    this.track = null;
+    return Promise.resolve();
+  };
+  const video = fakeTransceiver('video', { kind: 'video', id: 'v' });
+  mesh.peers.get('7').outConns.screen = fakeRenegotiablePc([video, audio]);
+  const avisos = [];
+  const warn = console.warn;
+  console.warn = (...args) => avisos.push(args.join(' '));
+  try {
+    const tracks = [{ kind: 'video', id: 'v2' }, { kind: 'audio', id: 'a2' }]; // como no MediaStream: mesmos objetos
+    const stream = { getTracks: () => tracks };
+    await mesh.offerTo('7', stream, QUALIDADE_REUSO, 'screen', { reservarAudio: true });
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(sent.at(-1)?.type, 'offer', 'a oferta sai mesmo assim');
+  assert.equal(audio.sender.track, null, 'sem a track nova, o canal fica mudo em vez de seguir com a anterior');
+  assert.ok(avisos.some((linha) => /canal de audio da oferta: replaceTrack falhou 7 screen InvalidModificationError/
+    .test(linha)), avisos.join('\n'));
+});
+
+test('replaceLocalTrack chama o replaceTrack na hora, nao numa microtarefa depois', () => {
+  const chamadas = [];
+  const sender = { track: { kind: 'audio' }, replaceTrack(next) { chamadas.push(next); return Promise.resolve(); } };
+  const mesh = meshWithPeer([sender]);
+  const novo = { kind: 'audio' };
+  mesh.replaceLocalTrack('screen', 'audio', novo);
+  assert.deepEqual(chamadas, [novo], 'quem para a captura antiga logo depois nao pode chegar antes do replaceTrack');
+});
+
+test('falha atrasada no canal de audio da oferta nao cala o som que uma troca de fonte ja pos', async () => {
+  const sent = [];
+  const mesh = createMesh({ send: (m) => sent.push(m), onTrack() {}, onPeerState() {} });
+  mesh.addPeer('7', 'Bruno');
+  const chamadas = [];
+  let rejeitar = null;
+  const audio = fakeTransceiver('audio', { kind: 'audio', id: 'velho' });
+  audio.sender.replaceTrack = function (next) {
+    chamadas.push(next?.id ?? null);
+    if (next?.id === 'a2') return new Promise((_resolve, reject) => { rejeitar = reject; });
+    this.track = next;
+    return Promise.resolve();
+  };
+  const video = fakeTransceiver('video', { kind: 'video', id: 'v' });
+  mesh.peers.get('7').outConns.screen = fakeRenegotiablePc([video, audio]);
+  const tracks = [{ kind: 'video', id: 'v2' }, { kind: 'audio', id: 'a2' }];
+  const stream = { getTracks: () => tracks };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await mesh.offerTo('7', stream, QUALIDADE_REUSO, 'screen', { reservarAudio: true });
+    const novo = { kind: 'audio', id: 'a3' };
+    tracks[1] = novo; // a troca de fonte entra antes de o replaceTrack da oferta responder
+    mesh.replaceLocalTrack('screen', 'audio', novo);
+    rejeitar(Object.assign(new Error('recusou'), { name: 'InvalidStateError' }));
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(chamadas, ['a2', 'a3'], 'um replaceTrack(null) depois do a3 calaria a fonte nova');
 });

@@ -100,7 +100,41 @@
       clear() { connections = new WeakMap(); },
     };
   }
-  const api = { readReceiverReport, lossPercent, jitterBufferMs, receiveHealth, createTracker };
+  /** O AUDIO da mesma conexao de entrada: o que responde "o som parou pra mim, e onde?" -- RTP parado
+   * (transporte), amostras inventadas pelo NetEq (concealment: o pacote nao chegou a tempo) ou silencio
+   * inventado. Campo ausente (cliente antigo, conexao sem audio) fica null. */
+  function readAudioReport(report) {
+    const stats = [];
+    report?.forEach((s) => stats.push(s));
+    const rtp = stats.filter((s) => s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'audio');
+    const sample = { rtpIds: rtp.map((s) => s.id || s.ssrc || '').sort().join('|') };
+    for (const field of ['packetsReceived', 'packetsLost', 'bytesReceived', 'totalSamplesReceived',
+      'concealedSamples', 'silentConcealedSamples', 'concealmentEvents']) {
+      sample[field] = tx.aggregate(rtp, field);
+    }
+    return sample;
+  }
+
+  /** Janela entre duas amostras de audio da MESMA entrada: % das amostras tocadas que foram inventadas,
+   * quanto disso foi silencio, buracos novos e se o RTP parou. null sem amostra anterior, com troca de
+   * RTP (conexao nova) ou sem os campos -- ausencia nao e diagnostico. */
+  function audioWindow(cur, prev) {
+    if (!cur || !prev || !cur.rtpIds || cur.rtpIds !== prev.rtpIds) return null;
+    const total = tx.delta(cur, prev, 'totalSamplesReceived');
+    const inventadas = tx.delta(cur, prev, 'concealedSamples');
+    if (total == null || inventadas == null) return null;
+    const silencio = tx.delta(cur, prev, 'silentConcealedSamples') ?? 0;
+    const pct = (n) => (total > 0 ? (100 * n) / total : (n > 0 ? 100 : 0));
+    return {
+      concealedPct: pct(inventadas),
+      silentPct: pct(silencio),
+      eventos: tx.delta(cur, prev, 'concealmentEvents') ?? 0,
+      rtpParado: tx.delta(cur, prev, 'packetsReceived') === 0,
+    };
+  }
+
+  const api = { readReceiverReport, lossPercent, jitterBufferMs, receiveHealth, createTracker, readAudioReport,
+    audioWindow };
 
   root.GoLive = root.GoLive || {};
   root.GoLive.rxstats = api;

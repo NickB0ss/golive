@@ -85,8 +85,15 @@
  * `REPETIR_MS`. Medido com o mesmo cenario: ~4 quadros/s e ~100 B/s com a
  * tela parada, o vigia nao dispara e o QP desce 45 -> 36 -> 28 -> 19 -> 16
  * em ~8 s. Detalhe que o spike pegou: `requestFrame()` com o canvas
- * inalterado NAO emite quadro nenhum; e preciso copiar 1 pixel do canvas
- * sobre ele mesmo antes, o que o marca como alterado sem mudar a imagem.
+ * inalterado NAO emite quadro nenhum; e preciso desenhar alguma coisa antes,
+ * e o repetidor pinta 1 pixel preto no canto (invisivel na tela inteira).
+ *
+ * A primeira versao copiava 1 pixel do canvas sobre ele mesmo. No canvas
+ * `desynchronized` isso le a imagem que esta sendo escrita: o processo de
+ * GPU acusa "Attempting to read from the active output mailbox"
+ * (raster_decoder) e grava um minidump a cada vez, suspendendo a GPU
+ * enquanto grava. Um dos dumps de 12/2026 caiu junto com a captura nativa
+ * despencando de 54 para 3 quadros/s. Desenho de cor solida nao le nada.
  *
  * Ver a nota de investigacao completa na memoria do projeto.
  */
@@ -206,7 +213,10 @@
         return;
       }
       try {
-        ctx.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        // Um pixel opaco no canto marca o canvas como alterado. Nunca copiar
+        // o canvas sobre ele mesmo: ver TELA PARADA no topo.
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, 1, 1);
         track.requestFrame?.();
         repeticoes += 1;
         lastOutputFrameAtMs = now();

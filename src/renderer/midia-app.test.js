@@ -210,9 +210,28 @@ test('R-06: sair da sala transmitindo para o medidor de som', () => {
     pendingShareAudioCaptures: new Set(), localStream: { getTracks: () => [] }, cameraStream: null,
     screenRelay: null, captureTrack: null, stopNativeAudioFns: [], autoquality: { initialState: () => ({}) },
     screenResolution: new Map(), appliedScreenEncoding: new Map(), screenRelayRecoveries: 2,
+    drenarAposentadorias() {},
   });
   fns.teardownMedia();
   assert.ok(stopSoundMeter.chamadas.length >= 1);
+});
+
+test('H-A6: o fim da transmissao zera a escolha de som, que a troca de fonte preserva', () => {
+  const el = { classList: { add() {}, remove() {} } };
+  const drenar = gravador();
+  const { fns, escopo } = load(fn('resetShareState') + fn('teardownMedia'), ['teardownMedia'], {
+    console: quieto, stopSoundMeter() {}, $: () => el, shareEpoch: 0, swapEpoch: 0, mediaEpoch: 0,
+    pendingShareAudioCaptures: new Set(), localStream: { getTracks: () => [] }, cameraStream: null,
+    screenRelay: null, captureTrack: null, stopNativeAudioFns: [], autoquality: { initialState: () => ({}) },
+    screenResolution: new Map(), appliedScreenEncoding: new Map(), screenRelayRecoveries: 0,
+    somPedido: true, discordPedido: true, avisoSomSemFonte: 'unavailable:base-refused',
+    drenarAposentadorias: drenar,
+  });
+  fns.teardownMedia();
+  assert.equal(drenar.chamadas.length, 1, 'sair da sala para tambem a captura que esperava os senders');
+  assert.equal(escopo.somPedido, false);
+  assert.equal(escopo.discordPedido, false);
+  assert.equal(escopo.avisoSomSemFonte, null, 'a transmissao seguinte volta a avisar');
 });
 
 function overlay() {

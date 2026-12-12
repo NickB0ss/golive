@@ -18,7 +18,7 @@ const capturequality = require('./capturequality');
 const SALA_NATIVA_NULA = Object.freeze({
   ofertar: async () => {}, pararEnvio: async () => {}, iniciarEnvio: async () => false, pausar() {}, peerSaiu() {},
   encerrarRecepcoes() {}, aoMensagem: async () => {}, streamParaTile: (_tileId, stream) => stream, enviando: false,
-  cobre: () => false,
+  cobre: () => false, dispensaWebrtc: () => false,
 });
 const app = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 
@@ -48,14 +48,15 @@ function setup() {
     cfg: config.load(null), currentSession: session, localStream: { getVideoTracks: () => [track] },
     captureQuality: capturequality.create(),
     captureTrack: { getSettings: () => ({ width: 1920, height: 1080 }) },
-    sharePaused: false, originTree: { screen: { assignments: new Map() } },
+    sharePaused: false, somPedido: false, originTree: { screen: { assignments: new Map() } },
     myRole: { screen: new Map(), camera: new Map() }, plannedScreenOffers: new Map(),
     autoQuality: { steps: 0 }, meshFallback: { screen: false }, peerQuality: new Map(),
     screenResolution: new Map(), reapplyAudienceQuality: () => applied.push(ctx.qualityFor('screen').preset),
-    enforceSharePauseFor() {},
+    enforceSharePauseFor() {}, trackForKind: () => track,
   });
   const names = ['localScreenLoad', 'qualityFor', 'qualityForPeer', 'screenSourceSize',
-    'screenEncodingForPeer', 'normalizeEncodeHealth', 'offerOwnStreamTo'];
+    'screenEncodingForPeer', 'normalizeEncodeHealth', 'offerOwnStreamTo', 'filhosNaArvore', 'telaLiberadaPara',
+    'demandaDaTela'];
   vm.runInContext(names.map(functionSource).join('\n'), ctx);
   return { ctx, session, mesh, applied, track };
 }
@@ -363,4 +364,73 @@ test('diag: a linha MUDOU leva o motivo recente da troca de degrau', () => {
   ctx.logEncodeDiag([linhaDiag()], 2000);
   assert.doesNotMatch(linhas[0], /motivo=/, 'a primeira linha nao e MUDOU');
   assert.match(linhas[1], /^\[diag\] MUDOU .* motivo="tentativa: encoder usando 30% da bwe, 15s de folga"$/);
+});
+
+// Relay e filho sem o video nativo (revisoes do Codex, rodadas 3 e 4). O relay manda o 'view-state'
+// agregado com as folhas dele e o reanuncia ao ganhar filhos (RELAY_LOAD_BROADCAST_GAP_MS): o "quer"
+// dele ja conta os filhos. Um "ninguem assiste" dele desliga o encode, mesmo com filho sem nativo; um
+// valor velho de quando ele era direto dura so ate o reanuncio.
+function setupRelayNativo() {
+  const base = setup();
+  const { ctx, mesh, track } = base;
+  Object.assign(ctx, {
+    mesh, session: base.session, sig: base.session.sig, myId: 'eu', KINDS: ['screen', 'camera'],
+    isKnownKind: () => true, filhosQueDemosA: () => 0, recomputeTree() {},
+    normalizeReceiveHealth: () => null, trackForKind: () => track,
+    lookingKey: (...parts) => parts.join('|'), lookingByViewer: new Map(),
+    broadcastWatchers() {}, renderMembersPanel() {}, broadcastViewState() {},
+    console: { info() {} },
+  });
+  mesh.closeOut = (id, kind) => { delete mesh.peers.get(id).outConns[kind]; };
+  const start = app.indexOf("      case 'view-state': {");
+  const end = app.indexOf('      // Um espectador cuja tela', start);
+  vm.runInContext(`async function receive(msg) { switch (msg.type) { ${app.slice(start, end)} } }`, ctx);
+  vm.runInContext(functionSource('applyOriginAssignments'), ctx);
+  // 'a' recebe o nativo; os filhos nao.
+  ctx.salaNativa = { ...SALA_NATIVA_NULA, cobre: (id) => id === 'a',
+    dispensaWebrtc: (id, filhos = []) => [id, ...filhos].every((x) => x === 'a') };
+  const assignments = new Map([
+    ['a', { role: 'relay', paiId: 'eu', filhosIds: ['b', 'c'] }],
+    ['b', { role: 'folha', paiId: 'a', filhosIds: [] }],
+    ['c', { role: 'folha', paiId: 'a', filhosIds: [] }],
+  ]);
+  ctx.originTree.screen.assignments = assignments;
+  return { ...base, assignments };
+}
+
+test('relay que avisa que ninguem assiste fica suspenso, mesmo com filho sem nativo', async () => {
+  const { ctx, mesh, session, assignments } = setupRelayNativo();
+  ctx.applyOriginAssignments(session, 'screen', assignments, 1);
+  assert.equal(mesh.isPeerSuspended('a', 'screen'), false, 'filho sem nativo: o relay precisa da tela');
+  await ctx.receive({ type: 'view-state', from: 'a', kind: 'screen', watching: false, looking: false });
+  assert.equal(mesh.isPeerSuspended('a', 'screen'), true, 'nem ele nem as folhas assistem: encode desligado');
+});
+
+test('relay novo com o watching velho de quando era direto volta assim que reanuncia a demanda', async () => {
+  const { ctx, mesh, session, assignments } = setupRelayNativo();
+  mesh.peers.get('a').querVideo = { screen: false };
+  mesh.peers.get('b').querVideo = { screen: false };
+  mesh.setPeerDemand('a', 'screen', false, ctx.trackForKind('screen'));
+  ctx.applyOriginAssignments(session, 'screen', assignments, 1);
+  assert.equal(mesh.peers.get('b').querVideo.screen, undefined,
+    'como folha, o view-state dele vai ao relay: o valor guardado aqui envelhece');
+  // O reanuncio do relay ao ganhar filhos (watching agregado com as folhas).
+  await ctx.receive({ type: 'view-state', from: 'a', kind: 'screen', watching: true, looking: false });
+  assert.equal(mesh.isPeerSuspended('a', 'screen'), false);
+});
+
+test('H-A6: oferta de tela com som pedido reserva o canal de audio; camera e tela sem som, nao', async () => {
+  const { ctx, session, mesh } = setup();
+  const pedidos = [];
+  mesh.offerTo = async (_id, _stream, _quality, kind, options = {}) => {
+    pedidos.push([kind, Boolean(options.reservarAudio)]);
+    return true;
+  };
+  const q = config.qualityFromPreset('1080p60');
+  ctx.somPedido = true;
+  await ctx.offerOwnStreamTo(session, 'c', ctx.localStream, q, 'screen');
+  await ctx.offerOwnStreamTo(session, 'c', { getVideoTracks: () => [] }, q, 'camera');
+  ctx.somPedido = false;
+  await ctx.offerOwnStreamTo(session, 'c', ctx.localStream, q, 'screen');
+  assert.deepEqual(pedidos, [['screen', true], ['camera', false], ['screen', false]]);
 });

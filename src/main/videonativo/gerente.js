@@ -35,6 +35,9 @@ const { MOTIVO_TCHAU, MOTIVO_FIM_TEXTO } = C;
 const ESPERA_PARAR_MS = 2000; // o exe drena o encoder e manda TCHAU; depois disso, kill
 const FECHAR_PORTA_OCIOSA_MS = 10000;
 const DIAG_A_CADA_S = 10;
+// O exe manda uma metrica por segundo. Mais velha que isto, o kbps dela nao diz o que o encoder produz
+// agora (exe travado ou trocado): a taxa volta a julgar so pelo que chega (revisao do Codex, 12/2026).
+const METRICA_VALIDA_MS = 3000;
 
 /** "ip:porta" para o exe; IPv6 vai entre colchetes. */
 function destinoDe(endereco, porta) {
@@ -50,15 +53,16 @@ class GerenteNativo {
    */
   constructor({ exePath, spawn, criarPorta, garantirFirewall = async () => {}, retanguloDaFonte = () => null,
     listarMonitores = async () => '', aoEvento = () => {}, entregarQuadro = () => {}, log = () => {},
-    esperar = setTimeout, cancelar = clearTimeout }) {
+    esperar = setTimeout, cancelar = clearTimeout, agora = Date.now }) {
     Object.assign(this, { exePath, spawn, criarPorta, garantirFirewall, retanguloDaFonte, listarMonitores, aoEvento,
-      entregarQuadro, log, esperar, cancelar });
+      entregarQuadro, log, esperar, cancelar, agora });
     this.exe = null;
     this.parando = false;
     this.envio = new Map(); // sessao -> {peerId, chave, taxa}
     this.kbpsTeto = 6000;
     this.kbpsAtual = 6000;
     this.ultimaMetrica = null;
+    this.ultimaMetricaEm = -Infinity;
     this.porta = null;
     this.abrindoPorta = null;
     this.recepcao = new Map(); // sessao -> {origem}
@@ -105,8 +109,13 @@ class GerenteNativo {
     this.parando = false;
     this.kbpsTeto = kbps;
     this.kbpsAtual = kbps;
+    this.ultimaMetrica = null; // a do exe anterior nao vale para este
     this.log(`[nativo] golive-media ${args.join(' ')}`);
-    readline.createInterface({ input: filho.stdout }).on('line', (l) => this._linhaDoExe(l));
+    // So o exe no ar fala por aqui: uma linha atrasada do anterior gravaria a metrica dele no lugar da do
+    // novo (rodada 4 do Codex). As sessoes do anterior ja sairam em _exeSaiu.
+    readline.createInterface({ input: filho.stdout }).on('line', (l) => {
+      if (this.exe === filho) this._linhaDoExe(l);
+    });
     readline.createInterface({ input: filho.stderr }).on('line', (l) => this.log(`[nativo] exe: ${l}`));
     filho.on('error', (e) => this.log(`[nativo] exe: ${e.message}`));
     filho.on('exit', (codigo) => this._exeSaiu(filho, codigo));
@@ -218,6 +227,7 @@ class GerenteNativo {
       return;
     }
     this.ultimaMetrica = m;
+    this.ultimaMetricaEm = this.agora();
     if (m.t % DIAG_A_CADA_S === 0) {
       const r = m.rede || {};
       this.log(`[diag] nativo-envio: captura=${m.captura}fps encode=${m.encode}fps p95=${m.encode_ms_p95}ms `
@@ -232,7 +242,8 @@ class GerenteNativo {
       if (!s) return;
       // O que o encoder produziu no ultimo segundo: com a tela parada, o kbps recebido e baixo porque
       // saiu pouco, nao porque a rede estrangulou (taxa.js, 0.30.1).
-      const kbpsEnviado = this.ultimaMetrica && typeof this.ultimaMetrica.kbps_reais === 'number'
+      const fresca = this.agora() - this.ultimaMetricaEm <= METRICA_VALIDA_MS;
+      const kbpsEnviado = fresca && this.ultimaMetrica && typeof this.ultimaMetrica.kbps_reais === 'number'
         ? this.ultimaMetrica.kbps_reais : undefined;
       if (s.taxa.relatorio(m, { kbpsEnviado }) !== null) this._aplicarTaxa();
       // Primeiro RELATORIO com quadros completos: o video nativo chega ao espectador. O renderer
@@ -255,6 +266,7 @@ class GerenteNativo {
   _exeSaiu(filho, codigo) {
     if (this.exe !== filho) return;
     this.exe = null;
+    this.ultimaMetrica = null;
     const sessoes = [...this.envio].map(([sessao, s]) => ({ sessao, peerId: s.peerId }));
     this.envio.clear();
     if (this.parando) return;

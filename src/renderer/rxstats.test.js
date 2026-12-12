@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readReceiverReport, lossPercent, jitterBufferMs } = require('./rxstats');
+const { readReceiverReport, lossPercent, jitterBufferMs, readAudioReport, audioWindow } = require('./rxstats');
 
 // RTCStatsReport e um Map-like com forEach -- um Array serve de duble.
 const REPORT = [
@@ -137,4 +137,40 @@ test('receiveHealth: decoder em software sinalizado', () => {
   assert.equal(receiveHealth(RX({ framesDecoded: 130, decoder: 'libvpx' }), prev, 1000).softwareDecoder, true);
   assert.equal(receiveHealth(RX({ framesDecoded: 130, decoder: 'DXVAVideoDecoder' }), prev, 1000).softwareDecoder, false);
   assert.equal(receiveHealth(RX({ framesDecoded: 130, decoder: '' }), prev, 1000).softwareDecoder, false);
+});
+
+// ---------- Audio recebido (logs de 12/2026) ----------
+//
+// "O som para e volta" so se localiza com o que o receptor ve do audio: RTP parado (transporte),
+// amostras inventadas pelo NetEq (concealment: o pacote nao chegou a tempo) ou silencio inventado.
+
+test('le so o inbound-rtp de audio', () => {
+  const a = readAudioReport([
+    { type: 'inbound-rtp', kind: 'video', id: 'v', packetsReceived: 9, totalSamplesReceived: 1 },
+    { type: 'inbound-rtp', kind: 'audio', id: 'A1', packetsReceived: 500, packetsLost: 2, bytesReceived: 40000,
+      totalSamplesReceived: 480000, concealedSamples: 4800, silentConcealedSamples: 960, concealmentEvents: 3 },
+    { type: 'outbound-rtp', kind: 'audio', id: 'o', packetsSent: 7 },
+  ]);
+  assert.equal(a.rtpIds, 'A1');
+  assert.equal(a.packetsReceived, 500);
+  assert.equal(a.concealedSamples, 4800);
+  assert.equal(a.concealmentEvents, 3);
+});
+
+test('janela de audio: porcentagem inventada, silencio, buracos e RTP parado', () => {
+  const antes = { rtpIds: 'A1', packetsReceived: 500, totalSamplesReceived: 480000, concealedSamples: 4800,
+    silentConcealedSamples: 960, concealmentEvents: 3 };
+  const bom = { ...antes, packetsReceived: 600, totalSamplesReceived: 576000 };
+  assert.deepEqual(audioWindow(bom, antes), { concealedPct: 0, silentPct: 0, eventos: 0, rtpParado: false });
+  const parado = { ...antes, totalSamplesReceived: 576000, concealedSamples: 4800 + 96000,
+    silentConcealedSamples: 960 + 48000, concealmentEvents: 4 };
+  assert.deepEqual(audioWindow(parado, antes), { concealedPct: 100, silentPct: 50, eventos: 1, rtpParado: true });
+});
+
+test('janela de audio: sem anterior, outra conexao ou campo ausente nao vira diagnostico', () => {
+  const a = { rtpIds: 'A1', packetsReceived: 1, totalSamplesReceived: 10, concealedSamples: 0 };
+  assert.equal(audioWindow(a, null), null);
+  assert.equal(audioWindow(a, { ...a, rtpIds: 'A2' }), null);
+  assert.equal(audioWindow({ ...a, concealedSamples: null }, a), null);
+  assert.equal(audioWindow({ rtpIds: '' }, { rtpIds: '' }), null, 'sem audio nessa conexao');
 });

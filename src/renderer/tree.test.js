@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  computeTree, allDirect, isAllDirect, sameAssignments,
+  computeTree, allDirect, isAllDirect, sameAssignments, suspendedForElection,
   FANOUT_ORIGEM, FANOUT_RELAY,
 } = require('./tree');
 
@@ -639,4 +639,38 @@ test('computeTree respeita as invariantes da spec pra qualquer sala (1000 casos 
     // E recalcular sem mudar nada nao muda nada.
     assert.equal(sameAssignments(depois, computeTree('origem', depoisCands, { anterior: depois })), true, `${ctx2}: ponto fixo`);
   }
+});
+
+// ---------- Veto F1.3 e video nativo (logs de 12/2026) ----------
+//
+// Com o video nativo, a origem suspende o video WebRTC de quem tem conexao
+// direta com ela e recebe o nativo -- e quem tem conexao direta e justamente
+// o relay. A folha nao tem conexao direta, entao nunca aparecia suspensa: a
+// cada recalculo o relay perdia a vaga para a folha, e cada troca fechava a
+// PC que leva o audio (queda a cada 36 s na sala das 03:44).
+
+test('veto da eleicao: so quem disse que nao quer o video', () => {
+  assert.equal(suspendedForElection({ senderSuspended: true, wantsVideo: false }), true, 'minimizou: F1.3');
+  assert.equal(suspendedForElection({ senderSuspended: true, wantsVideo: true }), false, 'nativo ou pausa');
+  assert.equal(suspendedForElection({ senderSuspended: true }), false, 'sem view-state ainda');
+  assert.equal(suspendedForElection({ senderSuspended: false, wantsVideo: false }), false, 'sem conexao direta');
+});
+
+test('video nativo cobrindo os dois espectadores nao faz o relay alternar', () => {
+  // Arvore no ar: #4 repassa para #11. Os dois recebem o nativo e querem ver.
+  let anterior = new Map([
+    ['4', { role: 'relay', paiId: '1', filhosIds: ['11'] }],
+    ['11', { role: 'folha', paiId: '4', filhosIds: [] }],
+  ]);
+  const relays = [];
+  for (let i = 0; i < 4; i += 1) {
+    const candidatos = ['4', '11'].map((id) => ({
+      id, joinedAt: Number(id), rtt: 2, transmitting: false, relayIneligible: false,
+      // Suspenso no envio = tem conexao direta com a origem e o nativo o cobre.
+      suspended: suspendedForElection({ senderSuspended: anterior.get(id)?.role !== 'folha', wantsVideo: true }),
+    }));
+    anterior = computeTree('1', candidatos, { anterior });
+    relays.push([...anterior].find(([, a]) => a.role === 'relay')?.[0]);
+  }
+  assert.deepEqual(relays, ['4', '4', '4', '4']);
 });

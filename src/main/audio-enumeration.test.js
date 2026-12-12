@@ -13,6 +13,7 @@ function handlers(audioAddon) {
   const result = new Map();
   vm.runInNewContext(source.slice(start, end), {
     audioAddon, process: { pid: 99 }, ipcMain: { handle: (name, fn) => result.set(name, fn) },
+    noMain: (_nome, fn) => fn(), // cronometro do main.js (travadiag): fora do trecho recortado
   });
   return result;
 }
@@ -38,7 +39,8 @@ function captureHandlers(audioAddon) {
   const activeCaptures = new Map();
   const result = new Map();
   vm.runInNewContext(source.slice(start, end), { audioAddon, activeCaptures, capturaDonos: new WeakMap(), nextCaptureId: 1,
-    console, ipcMain: { handle: (name, fn) => result.set(name, fn) } });
+    console, ipcMain: { handle: (name, fn) => result.set(name, fn) },
+    noMain: (_nome, fn) => fn(), logger: { log() {} } });
   return { result, activeCaptures };
 }
 

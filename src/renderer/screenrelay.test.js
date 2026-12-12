@@ -16,11 +16,16 @@ function fakeCanvas({ aoDesenhar, aoPedir } = {}) {
     width: 0,
     height: 0,
     desenhos: [],
+    preenchidos: [],
     pedidos: 0,
     getContext: () => ({
+      fillStyle: '#000000',
       drawImage(frame) {
         aoDesenhar?.();
         c.desenhos.push({ w: c.width, h: c.height, frame });
+      },
+      fillRect(x, y, w, h) {
+        c.preenchidos.push({ x, y, w, h, cor: this.fillStyle });
       },
     }),
     captureStream(fps) {
@@ -531,7 +536,8 @@ function fakeTimer() {
   return t;
 }
 
-const repeticoes = (canvas) => canvas.desenhos.filter((d) => d.frame === canvas).length;
+const repeticoes = (canvas) => canvas.preenchidos.length;
+const autoDesenhos = (canvas) => canvas.desenhos.filter((d) => d.frame === canvas).length;
 
 test('imagem parada: sem quadro novo no intervalo, o relay reemite o ultimo', async () => {
   let agora = 10;
@@ -549,8 +555,12 @@ test('imagem parada: sem quadro novo no intervalo, o relay reemite o ultimo', as
   agora = 610;
   timer.fn();
   // requestFrame sozinho nao emite com o canvas inalterado (medido): a
-  // repeticao copia 1 pixel do canvas sobre ele mesmo antes de pedir.
+  // repeticao pinta 1 pixel opaco no canto antes de pedir. Copiar o canvas
+  // sobre ele mesmo (o jeito antigo) le a imagem que esta sendo escrita, e o
+  // processo de GPU grava um dump a cada vez (12/2026).
   assert.equal(repeticoes(canvas), 2);
+  assert.equal(autoDesenhos(canvas), 0, 'a repeticao nunca le o proprio canvas');
+  assert.deepEqual(canvas.preenchidos[0], { x: 0, y: 0, w: 1, h: 1, cor: '#000000' });
   assert.equal(canvas.pedidos, 3);
   assert.equal(relay.repeticoes(), 2);
   assert.equal(relay.quadros(), 1, 'repeticao nao conta como quadro da captura');
@@ -560,7 +570,7 @@ test('imagem parada: sem quadro novo no intervalo, o relay reemite o ultimo', as
   assert.equal(stats.repeatedFrames, 2);
   assert.equal(stats.drawMsTotal, 2);
   assert.equal(stats.lastSourceFrameAtMs, 10);
-  assert.equal(stats.lastOutputFrameAtMs, 612);
+  assert.equal(stats.lastOutputFrameAtMs, 610);
   relay.stop();
 });
 

@@ -1,23 +1,34 @@
 (function (root) {
   'use strict';
 
-  function createSpyState() {
-    let currentTileId = null;
+  // Uma janela Espiar por tile, ate SPY_MAX juntas. Antes era uma so, e espiar outra tela trocava a
+  // primeira (relato de 12/2026). Passado o limite, a mais antiga da lugar a nova.
+  const SPY_MAX = 4;
+
+  function createSpyState({ max = SPY_MAX } = {}) {
+    const abertos = []; // em ordem de abertura: o primeiro e o mais antigo
+    const fechar = (tileId) => {
+      const i = abertos.indexOf(tileId);
+      if (i < 0) return false;
+      abertos.splice(i, 1);
+      return true;
+    };
     return {
+      /** 'open' abre uma janela nova (e `evicted` e o tile que perdeu a dele pelo limite); 'focus':
+       * o tile ja esta no Espiar, e so a janela dele vem para a frente. */
       open(tileId) {
-        const action = currentTileId ? 'replace' : 'open';
-        currentTileId = tileId;
-        return { action, tileId };
+        if (abertos.includes(tileId)) return { action: 'focus', tileId, evicted: null };
+        const evicted = abertos.length >= max ? abertos.shift() : null;
+        abertos.push(tileId);
+        return { action: 'open', tileId, evicted };
       },
-      closeFor(tileId) {
-        if (currentTileId !== tileId) return false;
-        currentTileId = null;
-        return true;
-      },
-      closed(tileId) {
-        return this.closeFor(tileId);
-      },
-      tileId: () => currentTileId,
+      closeFor: fechar,
+      /** A janela filha avisou que fechou. */
+      closed: fechar,
+      has: (tileId) => abertos.includes(tileId),
+      tileIds: () => abertos.slice(),
+      /** O aberto por ultimo (ou null). */
+      tileId: () => abertos.at(-1) ?? null,
     };
   }
 
@@ -77,7 +88,7 @@
     return out;
   }
 
-  const api = { createSpyState, SPY_THEME_VARS, spyThemeVars, sanitizeSpyTheme };
+  const api = { createSpyState, SPY_MAX, SPY_THEME_VARS, spyThemeVars, sanitizeSpyTheme };
   root.GoLive = root.GoLive || {};
   root.GoLive.espiar = api;
   if (typeof module !== 'undefined') module.exports = api;
