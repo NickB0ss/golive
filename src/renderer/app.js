@@ -3327,6 +3327,14 @@
     return visibilityHold.current();
   }
 
+  /** O tile aberto na janela Espiar continua sendo assistido mesmo com a
+   * janela principal coberta: o Espiar fica por cima de tudo (ate de video
+   * em tela cheia no navegador), e com watching=false quem transmite soltava
+   * o encoder -- a imagem congelava no ultimo quadro. */
+  function tileAssistido(tileId) {
+    return isAppWatching() || ui.grid.spiedTileId?.() === tileId;
+  }
+
   const relayRetry = stallwatch.createRelayRetry();
   const pendingTrees = broadcastguards.createPendingTrees();
   const lastViewStateSent = new Map(); // `${peer}|${kind}` -> ultimo valor logado
@@ -3533,7 +3541,7 @@
     const inViewHold = visibilityHold.pending();
     const demand = stallwatch.stallDemand({
       wanted: querendo,
-      watching: isAppWatching(),
+      watching: tileAssistido(tileId),
       paused: originPeer?.paused,
       live: originPeer?.live,
       inViewHold,
@@ -6375,7 +6383,8 @@
       // Um relay que nao esta assistindo continua RECEBENDO: cortar aqui
       // cortaria junto os filhos que estao. E o mesmo motivo de a janela
       // minimizada nao poder cortar -- so que agora vale pra duas causas.
-      const watching = (isAppWatching() && querendo) || Boolean(anyFolhaWatching);
+      const tileId = baseKind === 'camera' ? `cam-${origem}` : String(origem);
+      const watching = (tileAssistido(tileId) && querendo) || Boolean(anyFolhaWatching);
       // `watching` e sobre o ENCODER (mantenha mandando, alguem atras de mim
       // precisa). `looking` e sobre MEUS OLHOS. Eram a mesma coisa enquanto o
       // unico motivo de parar era minimizar a janela; deixaram de ser quando
@@ -6391,7 +6400,7 @@
       // pelo broadcastWatchers todo o flapping que a carencia tirou do
       // encode. A lista de "quem esta assistindo" fica ate 2,5 s velha, e
       // isso e barato perto de uma tela preta.
-      const looking = isAppWatching() && querendo;
+      const looking = tileAssistido(tileId) && querendo;
       const vsValor = `${watching}/${looking}`;
       if (lastViewStateSent.get(vsChave) !== vsValor) {
         lastViewStateSent.set(vsChave, vsValor);
@@ -6445,6 +6454,8 @@
   });
 
   document.addEventListener('visibilitychange', onVisibilityChanged);
+  // Abrir/fechar o Espiar muda o que conta como assistido (tileAssistido).
+  ui.grid.onSpyChange?.(() => broadcastViewState());
   window.golive.onWindowVisibilityChange?.((visible) => {
     windowVisible = visible;
     onVisibilityChanged();
