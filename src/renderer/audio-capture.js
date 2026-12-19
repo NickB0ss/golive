@@ -79,8 +79,9 @@
     earlyFailures.clear();
     if (!usable()) { void stop(); return null; }
     try {
-      node = createNode(captureId);
-      void register(captureId, node);
+      // `result` diz o caminho da captura (servico: o PCM chega pela porta do servico de audio).
+      node = createNode(captureId, result);
+      void register(captureId, node, result);
       return { node, stop, onEnded(callback) {
         if (terminalFailure) { callback(terminalFailure); return () => {}; }
         if (!stopped) listeners.add(callback);

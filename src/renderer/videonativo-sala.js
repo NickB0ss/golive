@@ -17,7 +17,8 @@
  *   - fim da sessao (qualquer lado): o tile volta ao stream WebRTC, que nunca parou (D-09).
  * Volta automatica (P2.7): o tile nunca fica sem imagem. Quem assiste desiste do nativo com o
  * decoder errando, com quadros chegando sem nenhum decodificado (~2 s antes da primeira imagem, ~5 s
- * no meio da sessao) e, no main, com 5 s de silencio ou 5 s sem quadro desde a abertura (porta.js);
+ * no meio da sessao) e, no main, com 5 s de silencio ou 10 s sem quadro desde a abertura (porta.js; o
+ * golive-media de quem transmite so sobe com a sessao aceita);
  * quem transmite, com o exe que nao sobe ou cai (gerente.js). Tile que estava no nativo e volta por
  * falha ganha um aviso discreto (`d.avisarNoTile`).
  * P4.4: a cada DIAG_MS, quem assiste escreve `[diag] nativo-tela` por sessao com o que o decoder fez no
@@ -41,6 +42,28 @@
   // Fins que sao falha (e nao alguem parando): o tile que volta ao WebRTC por um deles ganha o aviso.
   const MOTIVOS_FALHA = new Set(['falha', 'silencio', 'limite']);
   const DIAG_MS = 10000;
+  // Oferta sem resposta (aceita ou recusada) em ESPERA_RESPOSTA_MS: ela ou a resposta se perdeu (sinalizacao
+  // caida no meio; a retomada adota a malha e nao oferta de novo a quem ficou). A sessao sai do main e vai
+  // outra, ate TENTATIVAS_OFERTA seguidas por espectador; sem isto a sessao sem resposta barrava toda oferta
+  // nova a ele nesta transmissao (rodada 5 do Codex, 18/12/2026). A primeira porta de quem assiste espera a
+  // regra do firewall, que pode pedir o UAC: as tentativas cobrem uns 45 s ate a pessoa responder.
+  const ESPERA_RESPOSTA_MS = 15000;
+  const TENTATIVAS_OFERTA = 3;
+  // Depois delas, uma oferta a cada ESPERA_LENTA_MS enquanto nenhuma tiver resposta: o UAC pode ficar na tela
+  // do outro lado por minutos (a pessoa longe do PC), e quando ela responde a proxima oferta entra. Antes, as
+  // tres venciam e ninguem mais oferecia (rodada 6 do Codex, 19/12/2026).
+  const ESPERA_LENTA_MS = 60000;
+  // Ofertas ja vistas de cada origem (a sessao e sorteada a cada oferta): repetida ou copia atrasada nao conta
+  // como nova (rodadas 5 e 6). Por origem, para que as de outra nao empurrem as dela para fora; 1024 cobrem horas
+  // de ofertas lentas (com 64, a copia velha voltava depois de 64 fins da mesma origem, rodada 7).
+  const OFERTAS_VISTAS_POR_ORIGEM = 1024;
+  // A sinalizacao repassa ate 10 mensagens nativo-* por segundo de cada um, numa janela fixa, e descarta o resto
+  // calada (server/signaling-core.js, MAX_NATIVO_PER_SECOND). A partida para mais de 10 espectadores e as
+  // tentativas que vencem juntas (nativo-fim e oferta nova de cada) passavam disto (rodada 6): saem por uma fila,
+  // uma a cada ESPACO_NATIVO_MS. Espacadas, nao em lotes de 8 por segundo: o TCP que trava e solta (uma
+  // retransmissao) junta na chegada o que saiu separado, e dois lotes caiam na mesma janela do servidor (rodada
+  // 7). A 200 ms, a janela so passa de 10 se a sinalizacao juntar mais de 1 s de mensagens.
+  const ESPACO_NATIVO_MS = 200;
   // Contadores do DecodificadorNativo na linha [diag], como delta do intervalo: nome na linha -> contador.
   const CAMPOS_DIAG = [['recebidos', 'recebidos'], ['decodificados', 'decodificados'], ['na_tela', 'entregues'],
     ['descartados', 'frames_descartados'], ['sem_referencia', 'sem_referencia'], ['fila_cheia', 'fila_cheia'],
@@ -57,6 +80,40 @@
     const logger = { log: d.log || (() => {}) };
     const ligado = d.ligado || (() => true);
     const envio = { ativo: false, sessoes: new Map() }; // sessao -> peerId
+    // Partida em curso (o main arma a fonte e lista os monitores, centenas de ms): parar ou trocar no meio
+    // vence ela, que entao nao liga nada (revisao do Codex, 18/12/2026: ligava a fonte ja parada).
+    let geracao = 0;
+    let partindo = false;
+    let pausado = false; // a ultima pausa pedida, chegue ela antes ou depois de o envio subir
+    const ofertasNaPartida = new Set(); // espectadores que chegaram enquanto o envio subia
+    // O main pode ter uma fonte armada por esta pagina (pedida e nao parada). Quem solta o envio sem armar
+    // outra fonte (nativo desligado numa troca, partida que falhou) tem de para-la: sem isto o exe da fonte
+    // antiga ficava armado e o Parar seguinte nem chegava ao main (revisao do Codex, 18/12/2026).
+    let mainArmado = false;
+    // A geracao que o main deu a fonte armada (resposta do iniciarEnvio); null na partida e sem fonte. O
+    // `envio-caiu` diz de qual fonte e: o de uma fonte que a troca ja passou desarmava a nova no meio da
+    // partida, e o Parar seguinte nao chegava ao main (rodada 4 do Codex, 18/12/2026).
+    let geracaoMain = null;
+    // Os espectadores a que a partida em curso vai ofertar: quem sai da sala (peerSaiu) ou a malha desmontada
+    // (encerrarRecepcoes) sai daqui, e a partida nao oferta a ninguem que ja nao esta la.
+    let filaDaPartida = new Set();
+    // Espectador -> marca da oferta esperando a sessao no main: duas chamadas juntas (a partida e a oferta
+    // WebRTC a ele) davam duas ofertas ao mesmo espectador. A marca e tambem o que vale a oferta: a troca de
+    // fonte, a malha desmontada e a saida dele a tiram, e a sessao que volta do main sem ela nao sai.
+    const ofertando = new Map();
+    const semResposta = new Map(); // sessao de envio -> timer da ESPERA_RESPOSTA_MS
+    const tentativas = new Map(); // espectador -> ofertas sem resposta seguidas
+    const lentas = new Map(); // espectador -> timer da proxima oferta (ESPERA_LENTA_MS)
+    const ofertasVistas = new Map(); // origem -> Set das sessoes ja vistas dela
+    const saida = []; // mensagens nativo-* esperando a vez: {m, vale, aoSair, urgente}
+    let saidaEm = -Infinity; // quando saiu a ultima (ESPACO_NATIVO_MS entre uma e outra)
+    let saidaTimer = null;
+    const esperar = d.esperar || ((fn, ms) => {
+      const t = setTimeout(fn, ms);
+      t?.unref?.();
+      return t;
+    });
+    const cancelar = d.cancelar || ((t) => clearTimeout(t));
     // Espectadores que ja recebem o video nativo: o app suspende o video WebRTC deles (0.30.1).
     const cobertos = new Set();
     const aoCobertura = d.aoCobertura || (() => {});
@@ -69,13 +126,77 @@
       else cobertos.delete(id);
       aoCobertura(id, sim);
     }
+
+    /**
+     * Manda pela fila (ESPACO_NATIVO_MS). `vale`: conferido na saida (falso, a mensagem cai); `aoSair`: na saida;
+     * `urgente`: passa na frente (a resposta, que quem transmite espera com prazo).
+     */
+    function sinal(m, { vale, aoSair, urgente = false } = {}) {
+      saida.push({ m, vale, aoSair, urgente });
+      escoar();
+    }
+    // Relogio monotonico: com o Date.now, um ajuste do relogio para tras deixava a fila parada o tempo do ajuste.
+    const agoraFila = d.relogioFila || (() => performance.now());
+    function escoar() {
+      if (saidaTimer !== null) return;
+      while (saida.length) {
+        const t = agoraFila();
+        if (t < saidaEm) saidaEm = -Infinity; // o relogio voltou: a ultima saida conta como antiga
+        const falta = saidaEm + ESPACO_NATIVO_MS - t;
+        if (falta > 0) {
+          saidaTimer = esperar(() => {
+            saidaTimer = null;
+            escoar();
+          }, falta);
+          return;
+        }
+        // A resposta passa na frente: a ordem que importa e a de cada sessao, e a resposta e a primeira mensagem
+        // da sua (o nativo-fim de uma recepcao so sai depois do aceite dela).
+        const i = saida.findIndex((x) => x.urgente);
+        const [it] = saida.splice(i < 0 ? 0 : i, 1);
+        if (it.vale && !it.vale()) continue;
+        saidaEm = t;
+        try {
+          d.enviarSinal(it.m);
+        } catch (err) {
+          // Perdida como na sinalizacao fora: o prazo (aoSair) cobre a oferta, e o resto da fila segue.
+          logger.log(`[nativo] ${it.m.type} nao saiu: ${err && err.message}`);
+        }
+        if (it.aoSair) it.aoSair();
+      }
+    }
+    function esquecerLenta(id) {
+      const t = lentas.get(id);
+      if (t === undefined) return;
+      cancelar(t);
+      lentas.delete(id);
+    }
+    function esquecerLentas() {
+      for (const t of lentas.values()) cancelar(t);
+      lentas.clear();
+    }
+    function esquecerEspera(sessao) {
+      const t = semResposta.get(sessao);
+      if (t === undefined) return;
+      cancelar(t);
+      semResposta.delete(sessao);
+    }
+    function esquecerEsperas() {
+      for (const t of semResposta.values()) cancelar(t);
+      semResposta.clear();
+    }
     /** Tira a sessao de envio e devolve o WebRTC ao espectador, se nenhuma outra o cobre. */
     function soltarEnvio(sessao) {
       const peerId = envio.sessoes.get(sessao);
       envio.sessoes.delete(sessao);
+      esquecerEspera(sessao);
       if (peerId !== undefined && sessaoDoPeer(peerId) === null) cobrir(peerId, false);
     }
     const recepcao = new Map(); // sessao -> {origem, de, tileId, dec, ativo, stream}
+    // Ofertas esperando o main (porta UDP e firewall, que podem levar segundos na primeira vez): um
+    // nativo-fim delas, ou uma oferta mais nova da mesma origem, chega antes de elas entrarem em `recepcao`.
+    const pendentes = new Map(); // sessao -> {origem, de, cancelada}
+    const ultimaOferta = new Map(); // origem -> sessao da oferta mais nova
     let porta = null;
 
     function sessaoDoPeer(peerId) {
@@ -85,47 +206,184 @@
 
     // ---------------------------------------------------------------- envio
 
-    async function iniciarEnvio({ sourceId, fps, kbps, altura, peers = [] }) {
-      if (!ligado() || !(await d.api.habilitado())) return false;
-      const r = await d.api.iniciarEnvio({ sourceId, fps, kbps, altura });
-      if (!r || !r.ok) {
-        logger.log(`[nativo] envio nao subiu: ${r ? r.erro : '?'}`);
-        return false;
+    /** Solta as sessoes de envio deste lado (avisando os espectadores) e devolve o WebRTC a quem cobria. */
+    function soltarEnvios(avisar) {
+      envio.ativo = false;
+      if (avisar) {
+        for (const [sessao, peerId] of envio.sessoes) {
+          sinal({ type: 'nativo-fim', to: peerId, sessao, motivo: 'fim' });
+        }
       }
-      envio.ativo = true;
-      logger.log(`[nativo] envio ligado (${sourceId}, ${kbps} kbps)`);
-      for (const p of peers) await ofertar(p);
-      return true;
+      envio.sessoes.clear();
+      esquecerEsperas();
+      for (const peerId of [...cobertos]) cobrir(peerId, false);
+    }
+
+    /**
+     * Liga o envio na fonte; tambem e a troca de fonte (as sessoes da fonte velha acabam aqui e o main para
+     * o exe dela ao armar a nova). Direto, sem esperar um parar antes: um Parar ou outra troca que chegue no
+     * meio vence esta partida. `pausado`: a transmissao ja esta pausada (troca de fonte em pausa).
+     */
+    async function iniciarEnvio({ sourceId, fps, kbps, altura, peers = [], pausado: emPausa = false }) {
+      const minha = ++geracao;
+      const vencida = () => minha !== geracao;
+      if (envio.ativo) soltarEnvios(true);
+      pausado = Boolean(emPausa);
+      partindo = true;
+      geracaoMain = null; // a fonte anterior sai aqui (no main, ao armar esta)
+      ofertasNaPartida.clear();
+      ofertando.clear();
+      tentativas.clear();
+      esquecerLentas(); // a partida oferta de novo a todos
+      const fila = new Set(peers.map(String));
+      filaDaPartida = fila;
+      try {
+        if (!ligado() || !(await d.api.habilitado())) {
+          // Troca com o nativo desligado: a fonte velha ja saiu das sessoes, falta o main.
+          if (!vencida() && mainArmado) {
+            mainArmado = false;
+            geracaoMain = null;
+            await d.api.pararEnvio();
+          }
+          return false;
+        }
+        if (vencida()) return false;
+        const pedida = pausado;
+        mainArmado = true;
+        const r = await d.api.iniciarEnvio({ sourceId, fps, kbps, altura, pausado: pedida });
+        if (vencida()) return false; // o pararEnvio que venceu ja desarmou o main
+        if (!r || !r.ok) {
+          mainArmado = false; // o main parou a anterior e nao armou esta
+          logger.log(`[nativo] envio nao subiu: ${r ? r.erro : '?'}`);
+          return false;
+        }
+        envio.ativo = true;
+        partindo = false;
+        geracaoMain = r.geracao ?? null;
+        if (pausado !== pedida) d.api.pausar(pausado); // pausou ou voltou enquanto o main armava
+        logger.log(`[nativo] envio ligado (${sourceId}, ${kbps} kbps)`);
+        for (const p of new Set([...fila, ...ofertasNaPartida])) {
+          if (vencida()) break;
+          // Saiu da sala, ou a malha foi desmontada, com a partida subindo: ninguem para receber.
+          if (!fila.has(p) && !ofertasNaPartida.has(p)) continue;
+          await ofertar(p);
+        }
+        // Vencida no meio, a fila ja e da partida que venceu: limpar aqui esquecia quem chegou com ela subindo.
+        if (!vencida()) {
+          ofertasNaPartida.clear();
+          fila.clear();
+        }
+        return true;
+      } finally {
+        if (!vencida()) partindo = false;
+      }
     }
 
     async function ofertar(peerId) {
       const id = String(peerId);
-      if (!envio.ativo || sessaoDoPeer(id) !== null) return;
-      const o = await d.api.novaSessao(id);
-      if (!o || !envio.ativo) return;
+      if (!envio.ativo) {
+        if (partindo) ofertasNaPartida.add(id); // chegou enquanto o envio subia: recebe quando ele subir
+        return;
+      }
+      if (sessaoDoPeer(id) !== null || ofertando.has(id)) return;
+      const minha = geracao;
+      const marca = {};
+      ofertando.set(id, marca);
+      let o;
+      let vale = false;
+      try {
+        o = await d.api.novaSessao(id);
+      } finally {
+        vale = ofertando.get(id) === marca;
+        if (vale) ofertando.delete(id);
+      }
+      if (!o) return;
+      if (!vale || !envio.ativo) {
+        // Parada ou troca no meio: a sessao era da fonte que o main ja desarmou (e apagou junto). Malha
+        // desmontada ou espectador que saiu no meio: o main fica com uma sessao que ninguem vai responder.
+        if (minha === geracao) d.api.fimEnvio(o.sessao, 'fim');
+        return;
+      }
       envio.sessoes.set(o.sessao, id);
-      d.enviarSinal({ type: 'nativo-oferta', to: id, kind: 'screen', origem: String(d.meuId()), sessao: o.sessao,
-        chave: o.chave, protocolo: o.protocolo, fecN: o.fecN });
+      esquecerLenta(id); // esta e a oferta que a lenta faria
+      // O prazo corre da saida (a fila pode segurar a oferta um pouco); fora da vez, ela ja nao vale.
+      sinal({ type: 'nativo-oferta', to: id, kind: 'screen', origem: String(d.meuId()), sessao: o.sessao,
+        chave: o.chave, protocolo: o.protocolo, fecN: o.fecN }, {
+        vale: () => envio.sessoes.get(o.sessao) === id,
+        aoSair: () => semResposta.set(o.sessao, esperar(() => semRespostaDe(o.sessao, id), ESPERA_RESPOSTA_MS)),
+      });
+    }
+
+    /** A oferta ficou sem resposta: a sessao sai do main, e o espectador ganha outra (TENTATIVAS_OFERTA). */
+    function semRespostaDe(sessao, id) {
+      if (!semResposta.delete(sessao)) return; // respondida ou encerrada antes
+      if (envio.sessoes.get(sessao) !== id) return;
+      soltarEnvio(sessao);
+      d.api.fimEnvio(sessao, 'fim');
+      // Do lado de la ela pode estar esperando a porta (o firewall): sem a nativo-fim, ela abria depois, e a
+      // sessao ficava sem nada chegando ate o silencio dela.
+      sinal({ type: 'nativo-fim', to: id, sessao, motivo: 'fim' });
+      const n = (tentativas.get(id) || 0) + 1;
+      tentativas.set(id, n);
+      const s = ESPERA_RESPOSTA_MS / 1000;
+      if (n < TENTATIVAS_OFERTA) {
+        logger.log(`[nativo] oferta ${sessao} a ${id} sem resposta em ${s} s: vai outra`);
+        ofertar(id).catch(() => {});
+        return;
+      }
+      // Fase lenta: o WebRTC segue com ele, e uma oferta por ESPERA_LENTA_MS (a linha so na primeira).
+      if (n === TENTATIVAS_OFERTA) {
+        logger.log(`[nativo] oferta ${sessao} a ${id} sem resposta em ${s} s: fica no WebRTC e oferta de novo `
+          + `a cada ${ESPERA_LENTA_MS / 1000} s`);
+      }
+      armarLenta(id);
+    }
+
+    /** A oferta lenta (ESPERA_LENTA_MS). Na pausa, espera mais uma volta: aceita, ela subiria o exe (captura e
+     * encoder) com a tela pausada (rodada 7 do Codex, 19/12/2026). */
+    function armarLenta(id) {
+      esquecerLenta(id);
+      lentas.set(id, esperar(() => {
+        lentas.delete(id);
+        if (pausado) armarLenta(id);
+        else ofertar(id).catch(() => {});
+      }, ESPERA_LENTA_MS));
     }
 
     async function pararEnvio({ avisar = true } = {}) {
-      if (!envio.ativo) return;
-      envio.ativo = false;
-      if (avisar) {
-        for (const [sessao, peerId] of envio.sessoes) {
-          d.enviarSinal({ type: 'nativo-fim', to: peerId, sessao, motivo: 'fim' });
-        }
-      }
-      envio.sessoes.clear();
-      for (const peerId of [...cobertos]) cobrir(peerId, false);
+      geracao += 1;
+      const tinhaPartida = partindo;
+      partindo = false;
+      geracaoMain = null;
+      ofertasNaPartida.clear();
+      filaDaPartida.clear();
+      ofertando.clear();
+      tentativas.clear();
+      esquecerLentas();
+      if (envio.ativo) soltarEnvios(avisar);
+      // Com a partida ainda no main, sem este aviso ele terminava de armar a fonte parada.
+      if (!mainArmado && !tinhaPartida) return;
+      mainArmado = false;
       await d.api.pararEnvio();
     }
 
-    function pausar(pausado) {
-      if (envio.ativo) d.api.pausar(Boolean(pausado));
+    function pausar(p) {
+      pausado = Boolean(p);
+      if (envio.ativo) d.api.pausar(pausado);
     }
 
     // ------------------------------------------------------------ recepcao
+
+    /** Marca a oferta (origem, sessao) como vista; false se ja era. */
+    function marcarVista(de, sessao) {
+      const k = String(de);
+      let vistas = ofertasVistas.get(k);
+      if (!vistas) ofertasVistas.set(k, (vistas = new Set()));
+      if (vistas.has(sessao)) return false;
+      vistas.add(sessao);
+      if (vistas.size > OFERTAS_VISTAS_POR_ORIGEM) vistas.delete(vistas.values().next().value);
+      return true;
+    }
 
     function podeReceber() {
       try {
@@ -136,7 +394,20 @@
     }
 
     async function receberOferta(msg) {
-      const responder = (r) => d.enviarSinal({ type: 'nativo-resposta', to: String(msg.from), sessao: msg.sessao, ...r });
+      const responder = (r, op = {}) => sinal({ type: 'nativo-resposta', to: String(msg.from), sessao: msg.sessao,
+        ...r }, { urgente: true, ...op });
+      // A mesma oferta de novo (sinalizacao repetindo a mensagem): a primeira ja respondeu, espera o main ou
+      // ja acabou. Tratada como nova, encerrava a propria sessao no ar, tomava o lugar da primeira em
+      // `pendentes` (o nativo-fim cancelava so a copia) ou, atrasada, derrubava a da fonte nova e reabria a
+      // velha (rodadas 4 e 5 do Codex, 18/12/2026).
+      if (!marcarVista(msg.from, msg.sessao)) return;
+      // A mesma sessao de outra origem (as duas sorteadas iguais): no UDP a sessao e o id, e as duas nao cabem
+      // na porta. Tratada como nova, tomava o lugar da primeira em `pendentes` (o nativo-fim dela nao a
+      // achava) e o main abria a primeira, ja encerrada (rodada 6 do Codex, 19/12/2026).
+      if (pendentes.has(msg.sessao) || recepcao.has(msg.sessao)) {
+        responder({ aceita: false, motivo: 'sessao' });
+        return;
+      }
       if (!ligado()) {
         responder({ aceita: false, motivo: 'desligado' });
         return;
@@ -146,9 +417,25 @@
         return;
       }
       // 9.3: uma sessao por (origem, kind); a nova substitui a velha.
-      for (const [sessao, e] of recepcao) if (e.origem === String(msg.origem)) encerrarRecepcao(sessao, 'substituida');
-      const r = await d.api.aceitarOferta({ sessao: msg.sessao, chave: msg.chave, fecN: msg.fecN,
-        origem: String(msg.origem), protocolo: msg.protocolo });
+      const origem = String(msg.origem);
+      for (const [sessao, e] of recepcao) if (e.origem === origem) encerrarRecepcao(sessao, 'substituida');
+      const pendente = { origem, de: String(msg.from), cancelada: false };
+      pendentes.set(msg.sessao, pendente);
+      ultimaOferta.set(origem, msg.sessao);
+      let r;
+      try {
+        r = await d.api.aceitarOferta({ sessao: msg.sessao, chave: msg.chave, fecN: msg.fecN, origem,
+          protocolo: msg.protocolo });
+      } finally {
+        if (pendentes.get(msg.sessao) === pendente) pendentes.delete(msg.sessao);
+      }
+      // Enquanto o main abria a porta, quem transmite encerrou esta (nativo-fim) ou mandou a da fonte nova:
+      // abrir esta agora derrubaria a nova, que ja entrou (revisao do Codex, 18/12/2026).
+      if (pendente.cancelada || ultimaOferta.get(origem) !== msg.sessao) {
+        if (r && r.aceita) d.api.fimRecepcao(msg.sessao, pendente.cancelada ? 'fim' : 'substituida');
+        if (!pendente.cancelada) responder({ aceita: false, motivo: 'substituida' });
+        return;
+      }
       if (!r || !r.aceita) {
         responder({ aceita: false, motivo: (r && r.motivo) || 'desligado' });
         return;
@@ -159,10 +446,12 @@
           if (porta) porta.postMessage({ tipo: 'pedirKeyframe', sessao, motivo });
         },
       });
-      recepcao.set(sessao, { origem: String(msg.origem), de: String(msg.from), tileId: d.tileIdFor(String(msg.origem),
-        'screen'), dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0,
-        diag: { em: agora(), anterior: {} } });
-      responder({ aceita: true, porta: r.porta });
+      const e = { origem: String(msg.origem), de: String(msg.from), tileId: d.tileIdFor(String(msg.origem), 'screen'),
+        dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0, diag: { em: agora(), anterior: {} } };
+      recepcao.set(sessao, e);
+      // Fora da vez (a fila segurou a resposta), a recepcao pode ter acabado: o aceite dela nao sai, ou quem
+      // transmite subiria o exe para uma sessao que ja nao existe deste lado (rodada 7 do Codex, 19/12/2026).
+      responder({ aceita: true, porta: r.porta }, { vale: () => recepcao.get(sessao) === e });
     }
 
     /** Video nativo + audio do WebRTC (D-08) no tile. */
@@ -191,7 +480,7 @@
         if (MOTIVOS_FALHA.has(motivo)) avisarNoTile(e.tileId, motivo);
       }
       if (contarAoMain) d.api.fimRecepcao(sessao, motivo);
-      if (avisar) d.enviarSinal({ type: 'nativo-fim', to: e.de, sessao, motivo });
+      if (avisar) sinal({ type: 'nativo-fim', to: e.de, sessao, motivo });
     }
 
     /** P4.4: linha [diag] da sessao a cada DIAG_MS (so quando chega quadro: pausada, nao escreve). */
@@ -253,6 +542,8 @@
         await receberOferta(msg);
       } else if (msg.type === 'nativo-resposta') {
         if (envio.sessoes.get(msg.sessao) !== de) return;
+        esquecerEspera(msg.sessao);
+        tentativas.delete(de);
         if (!msg.aceita) soltarEnvio(msg.sessao);
         await d.api.resposta({ sessao: msg.sessao, aceita: msg.aceita, porta: msg.porta, endereco: msg.endereco,
           motivo: msg.motivo });
@@ -263,6 +554,9 @@
         }
         const e = recepcao.get(msg.sessao);
         if (e && e.de === de) encerrarRecepcao(msg.sessao, msg.motivo);
+        const p = pendentes.get(msg.sessao);
+        if (p && p.de === de) p.cancelada = true;
+        marcarVista(de, msg.sessao); // a oferta dela, se ainda vier (atrasada), ja acabou
       }
     }
 
@@ -278,14 +572,22 @@
       } else if (ev.tipo === 'envio-fim') {
         if (envio.sessoes.has(ev.sessao)) {
           soltarEnvio(ev.sessao);
-          d.enviarSinal({ type: 'nativo-fim', to: ev.peerId, sessao: ev.sessao, motivo: ev.motivo });
+          sinal({ type: 'nativo-fim', to: ev.peerId, sessao: ev.sessao, motivo: ev.motivo });
         }
       } else if (ev.tipo === 'envio-caiu') {
+        if (ev.geracao !== undefined && ev.geracao !== geracaoMain) {
+          // Exe de uma fonte que a troca ja passou (caiu antes de a troca chegar ao main): a nova segue.
+          logger.log(`[nativo] golive-media da fonte anterior caiu (${ev.codigo}); a fonte nova segue`);
+          return;
+        }
+        mainArmado = false; // o main desarmou a fonte junto
+        geracaoMain = null;
         logger.log(`[nativo] golive-media caiu (${ev.codigo}); a transmissao segue pelo WebRTC`);
         for (const [sessao, peerId] of envio.sessoes) {
-          d.enviarSinal({ type: 'nativo-fim', to: peerId, sessao, motivo: 'falha' });
+          sinal({ type: 'nativo-fim', to: peerId, sessao, motivo: 'falha' });
         }
         envio.sessoes.clear();
+        esquecerEsperas();
         envio.ativo = false;
         for (const peerId of [...cobertos]) cobrir(peerId, false);
       } else if (ev.tipo === 'recepcao-fim') {
@@ -300,17 +602,48 @@
       for (const [sessao, p] of [...envio.sessoes]) {
         if (p === id) {
           envio.sessoes.delete(sessao);
+          esquecerEspera(sessao);
           d.api.fimEnvio(sessao, 'fim');
         }
       }
+      // A oferta a caminho (partida, ou a sessao ainda no main) nao sai para quem ja nao esta la (rodada 5).
+      filaDaPartida.delete(id);
+      ofertasNaPartida.delete(id);
+      ofertando.delete(id);
+      tentativas.delete(id);
+      esquecerLenta(id);
       cobertos.delete(id); // saiu: nada a religar
       for (const [sessao, e] of [...recepcao]) if (e.origem === id || e.de === id) encerrarRecepcao(sessao, 'fim');
+      for (const p of pendentes.values()) if (p.origem === id || p.de === id) p.cancelada = true;
     }
 
-    /** As conexoes da sala foram desmontadas: solta as recepcoes (o envio segue a transmissao,
-     * que pode sobreviver a uma reconexao da sinalizacao; quem para o envio e o stopShare). */
+    /** As conexoes da sala foram desmontadas: solta as recepcoes e as sessoes de envio, que eram com os ids
+     * dela. A fonte segue armada (a transmissao pode sobreviver a uma reconexao da sinalizacao; quem para o
+     * envio e o stopShare), e a malha nova recebe ofertas novas. */
     function encerrarRecepcoes() {
+      // Uma reconexao sem retomada da ids novos, e um id que volta pode ser outra pessoa: com a sessao velha
+      // aqui, ele nao recebia oferta e ainda nascia com o video WebRTC suspenso (rodada 4 do Codex,
+      // 18/12/2026). O main encerra cada uma (TCHAU pelo UDP; a sinalizacao daqui em diante e outra), e a
+      // cobertura sai sem religar nada: a malha nova negocia do zero. A partida e as ofertas a caminho nao
+      // saem para os ids da malha velha.
+      for (const sessao of envio.sessoes.keys()) d.api.fimEnvio(sessao, 'fim');
+      envio.sessoes.clear();
+      esquecerEsperas();
+      cobertos.clear();
+      ofertasNaPartida.clear();
+      filaDaPartida.clear();
+      ofertando.clear();
+      tentativas.clear();
+      esquecerLentas();
+      // O que esperava a vez na fila e da malha velha: com ids novos, um deles pode ser outra pessoa.
+      saida.length = 0;
+      ofertasVistas.clear();
       for (const sessao of [...recepcao.keys()]) encerrarRecepcao(sessao, 'fim');
+      for (const p of pendentes.values()) p.cancelada = true;
+      ultimaOferta.clear();
+      // Os ids dos espectadores eram desta sessao da sala (outra sala, ou a mesma recriada, os repete): a
+      // taxa e a espera que o main guarda por espectador acabam junto.
+      void d.api.esquecerPeers?.();
     }
 
     /** Saiu da sala: para o envio e solta todas as recepcoes. */
@@ -331,7 +664,8 @@
       /** O tile ja mostra o video nativo (do 1o quadro na tela ate o fim da sessao): o vigia de tela
        * congelada do WebRTC deixa ele para os vigias do nativo (stallwatch.stallDemand). */
       tileNoNativo: (tileId) => [...recepcao.values()].some((e) => e.ativo && e.tileId === String(tileId)),
-      get enviando() { return envio.ativo; },
+      /** Envio nativo no ar ou subindo: a troca de fonte tem de parar os dois. */
+      get enviando() { return envio.ativo || partindo; },
       get sessoesEnvio() { return new Map(envio.sessoes); },
       get sessoesRecepcao() { return new Map(recepcao); },
     };

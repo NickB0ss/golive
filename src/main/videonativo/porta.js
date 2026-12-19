@@ -176,15 +176,16 @@ class PortaVideo {
     for (const [sessao, e] of [...this._estado]) {
       const s = this.receptor.sessao(sessao);
       if (!s) continue;
-      if (agora - s.ultimoEm >= C.SILENCIO_MAX_MS) {
+      // Antes do primeiro pacote o exe de quem transmite ainda pode estar subindo (PRIMEIRO_QUADRO_MAX_MS).
+      if (agora - s.ultimoEm >= (s.endereco ? C.SILENCIO_MAX_MS : C.PRIMEIRO_QUADRO_MAX_MS)) {
         this._terminar(sessao, 'silencio', true);
         continue;
       }
       if (!e.teveQuadro) {
         if (s.estado === 1) {
           e.semQuadroDesde = agora;
-        } else if (agora - e.semQuadroDesde >= C.SILENCIO_MAX_MS) {
-          this.log(`[videonativo] sessao ${sessao}: nenhum quadro em ${C.SILENCIO_MAX_MS} ms`);
+        } else if (agora - e.semQuadroDesde >= C.PRIMEIRO_QUADRO_MAX_MS) {
+          this.log(`[videonativo] sessao ${sessao}: nenhum quadro em ${C.PRIMEIRO_QUADRO_MAX_MS} ms`);
           this._terminar(sessao, 'falha', true);
           continue;
         }

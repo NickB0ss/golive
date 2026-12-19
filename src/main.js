@@ -8,7 +8,7 @@
  *      junto com o audio do sistema (loopback, so funciona no Windows).
  */
 
-const { app, BrowserWindow, desktopCapturer, session, ipcMain, screen, shell, globalShortcut, powerMonitor, powerSaveBlocker, crashReporter, net, Menu, MessageChannelMain } = require('electron');
+const { app, BrowserWindow, desktopCapturer, session, ipcMain, screen, shell, globalShortcut, powerMonitor, powerSaveBlocker, crashReporter, net, Menu, MessageChannelMain, utilityProcess } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -154,7 +154,7 @@ try {
   audioAddon = null;
   audioAddonLoadError = err;
 }
-/** captureId -> instancia nativa LoopbackCapture em andamento. */
+/** captureId -> captura em andamento: LoopbackCapture no main, ou {stop} da que roda no servico de audio. */
 const activeCaptures = new Map();
 /** captura nativa -> webContents que a pediu (pra limpar quando a pagina some). */
 const capturaDonos = new WeakMap();
@@ -268,6 +268,7 @@ const { friendlySourceNames } = require('./main/sourcename');
 const { pickDisplayMediaStreams, replyOnce } = require('./main/displaymedia');
 const { shouldKeepAwake } = require('./main/awake');
 const { criarPrioridadeGpu, lerModo: lerModoPrioridadeGpu } = require('./main/gpupriority');
+const { criarServicoAudio } = require('./main/audioservico');
 const { canNavigateTo } = require('./main/navigation');
 const { linkParaNavegador, linkDaMesa } = require('./main/linksexternos');
 const origemLocal = require('./main/origem');
@@ -1192,6 +1193,14 @@ app.on('will-quit', () => {
   logEncerramento('will-quit');
   // Best-effort: o exe recebe `parar` (TCHAU aos espectadores); se o app sair antes, ele sai por EOF.
   videoNativo.encerrar().catch(() => {});
+  // Aqui tambem, nao so no window-all-closed: o reinicio da atualizacao (quitAndInstall) chega ao will-quit
+  // sem ele, e o servico de audio que recusou o kill ficava sem a segunda tentativa (rodada 6 do Codex,
+  // 19/12/2026). encerrar() pode vir duas vezes. O try: o resto deste encerramento (o log fechado) tem que correr.
+  try {
+    servicoAudio.encerrar();
+  } catch (err) {
+    logger.log(`[som] encerrar o servico de audio no will-quit falhou: ${err && err.message}`);
+  }
   globalShortcut.unregisterAll();
   if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
   destroyOverlayWindow();
@@ -1224,6 +1233,7 @@ app.on('window-all-closed', async () => {
     }
   }
   activeCaptures.clear();
+  servicoAudio.encerrar();
   if (process.platform !== 'darwin') app.quit();
 });
 
@@ -1323,6 +1333,8 @@ const videoNativo = registrarVideoNativo({
   log: (l) => logger.log(l),
   ensureFirewallRule,
   raizApp: path.join(__dirname, '..'),
+  // O golive-media segue a mesma opcao (P0.3): sem ela ele subia sempre com GPU high e CPU acima do normal.
+  prioridadeGpu: () => prioridadeGpu.modo,
 });
 
 ipcMain.handle('room:host', async (_event, {
@@ -1771,12 +1783,66 @@ ipcMain.handle('audio:pidForSource', (_event, sourceId) => {
   }
 });
 
-ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
-  if (!audioAddon || !pid) return Promise.resolve({ ok: false, error: 'indisponivel' });
+// Servico de audio (src/main/audioservico.js): a captura por processo fora do main, com o PCM indo por uma
+// MessagePort direto a AudioWorklet da pagina. Sem ele, a captura roda aqui no main, como antes.
+const servicoAudio = criarServicoAudio({
+  utilityProcess,
+  MessageChannelMain,
+  script: path.join(__dirname, 'main', 'audioservico-filho.js'),
+  log: (l) => logger.log(l),
+});
 
-  return new Promise((resolve) => {
+ipcMain.handle('audio:startCapture', async (event, { pid, exclude } = {}) => {
+  if (!audioAddon || !pid) return { ok: false, error: 'indisponivel' };
+  const sender = event.sender;
+  if (servicoAudio.disponivel) {
     const captureId = nextCaptureId++;
-    const sender = event.sender;
+    // Registrada ja na partida, como a do main: a limpeza da pagina (pararCapturasDe) alcanca a que sobe.
+    const capture = { stop: () => servicoAudio.parar(captureId) };
+    activeCaptures.set(captureId, capture);
+    capturaDonos.set(capture, sender);
+    const r = await servicoAudio.iniciar({
+      captureId, pid, excluir: Boolean(exclude),
+      // A porta nao atravessa o contextBridge: o preload a repassa a pagina, que a entrega a worklet.
+      entregarPorta: (porta) => {
+        if (sender.isDestroyed()) {
+          porta.close();
+          return;
+        }
+        sender.postMessage('audio:porta', { captureId }, [porta]);
+      },
+      aoFim: (erro, { semServico = false } = {}) => {
+        if (activeCaptures.get(captureId) !== capture) return; // parada deliberada
+        activeCaptures.delete(captureId);
+        if (sender.isDestroyed()) return;
+        if (semServico) {
+          // O servico nao voltou (e nao e o laco de quedas): a captura segue aqui, no mesmo id. O no da
+          // worklet passa a receber os blocos por 'audio:chunk' e a transmissao nao fica muda.
+          void iniciarCapturaNoMain(sender, pid, exclude, captureId).then((m) => {
+            if (m.ok) logger.log(`[som] captura nativa ${captureId} seguiu no main (${erro})`);
+            else if (!m.parada && !sender.isDestroyed()) sender.send('audio:ended', captureId, m.error || erro);
+          });
+          return;
+        }
+        sender.send('audio:ended', captureId, erro);
+      },
+    });
+    if (r.ok) return { ok: true, captureId, servico: true };
+    // Parada enquanto subia (pagina limpa): nada de recomecar pelo main para quem ja saiu.
+    if (!activeCaptures.delete(captureId)) return { ok: false, error: 'parada' };
+    if (!r.semServico) return { ok: false, error: r.erro };
+  }
+  // Servico que caiu de novo e de novo com captura no ar: o mesmo defeito no main derrubaria o app.
+  if (servicoAudio.recusaMain) return { ok: false, error: 'servico-caiu' };
+  return iniciarCapturaNoMain(sender, pid, exclude);
+});
+
+/**
+ * O caminho antigo: LoopbackCapture no main e cada bloco por IPC ('audio:chunk') a pagina. `captureId` ja
+ * dado: a captura que o servico de audio deixou (a pagina segue com o mesmo no).
+ */
+function iniciarCapturaNoMain(sender, pid, exclude, captureId = nextCaptureId++) {
+  return new Promise((resolve) => {
     let settled = false;
 
     // Descartar o passado e preferivel a deixar a conversa inteira atrasar. Vem da fila nativa limitada
@@ -1817,27 +1883,47 @@ ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
       }
       sender.send('audio:chunk', captureId, samples, channels, sampleRate);
     };
+    // Parada antes de a ativacao responder: o stop() nativo espera a thread (join), que pode passar ate 5 s
+    // ativando, com o main inteiro parado (revisao do Codex, 18/12/2026). Agora a pagina sabe o id antes (a
+    // captura que o servico deixou continua aqui): a parada fica marcada e a thread para no onReady.
+    let nativa = null;
+    let pararAoResponder = false;
+    const capture = {
+      stop() {
+        if (!settled) {
+          pararAoResponder = true;
+          return;
+        }
+        nativa.stop();
+      },
+    };
     const onReady = (ok, message) => {
       if (settled) {
         if (ok) return;
-        const capture = activeCaptures.get(captureId);
-        if (!capture) return; // parada deliberada ou evento terminal duplicado
+        if (activeCaptures.get(captureId) !== capture) return; // parada deliberada ou evento terminal duplicado
         activeCaptures.delete(captureId);
         try { noMain(`audio.pararCaptura ${captureId}`, () => capture.stop()); } catch { /* thread ja encerrada */ }
         if (!sender.isDestroyed()) sender.send('audio:ended', captureId, message);
         return;
       }
       settled = true;
+      if (pararAoResponder) {
+        try { noMain(`audio.pararCaptura ${captureId}`, () => nativa.stop()); } catch { /* thread ja encerrada */ }
+        resolve({ ok: false, error: 'parada', parada: true });
+        return;
+      }
       if (ok) {
         resolve({ ok: true, captureId });
       } else {
-        activeCaptures.delete(captureId);
-        resolve({ ok: false, error: message });
+        // `parada`: ja tinha saido do mapa (a pagina parou): nada de fim a contar a ela.
+        const estava = activeCaptures.get(captureId) === capture;
+        if (estava) activeCaptures.delete(captureId);
+        resolve({ ok: false, error: message, parada: !estava });
       }
     };
 
     try {
-      const capture = noMain('audio.iniciarCaptura',
+      nativa = noMain('audio.iniciarCaptura',
         () => new audioAddon.LoopbackCapture(pid, !!exclude, onData, onReady));
       activeCaptures.set(captureId, capture);
       capturaDonos.set(capture, sender);
@@ -1845,7 +1931,7 @@ ipcMain.handle('audio:startCapture', (event, { pid, exclude } = {}) => {
       resolve({ ok: false, error: err.message });
     }
   });
-});
+}
 
 ipcMain.handle('audio:stopCapture', (_event, captureId) => {
   const capture = activeCaptures.get(captureId);

@@ -17,11 +17,20 @@
 // Todo texto daqui e linha de log (pt-BR, spec 2.4), nunca texto de tela.
 // i18n: dados
 
-const INTERVALO_MS = 500;
-const LIMITE_MS = 1000;
+// 50 ms (era 500): uma travada de B ms atrasa o tique seguinte em pelo menos B - INTERVALO_MS. Com 500 ms, as
+// de 250-750 ms so apareciam quando caiam perto do tique (revisao do Codex, 18/12/2026); com 50, toda travada
+// de 300 ms ou mais vira linha. Vinte tiques por segundo no main nao custam nada.
+const INTERVALO_MS = 50;
+// 250 ms (era 1 s): em 17-18/12/2026 o main ficou sem atender a fila do audio por 200 ms ou mais 216 vezes
+// ("main atrasado") sem nenhuma linha daqui. O audio saiu do main (servico de audio) e levou esse sinal
+// junto; daqui em diante e esta linha que mostra as travadas que atrasam a sala e o video nativo.
+const LIMITE_MS = 250;
 const RESUMO_MS = 10000;
 
-function criarVigiaTrava({ agora = Date.now, log, intervaloMs = INTERVALO_MS, limiteMs = LIMITE_MS } = {}) {
+// Relogio monotonico: com Date.now, o acerto do relogio do Windows (NTP) virava "main travou N ms" de uma
+// travada que nao houve, e um salto para tras esticava a janela do resumo (revisao do Codex, 18/12/2026).
+function criarVigiaTrava({ agora = () => performance.now(), log, intervaloMs = INTERVALO_MS,
+  limiteMs = LIMITE_MS } = {}) {
   let ultimo = agora();
   let ultimaLinhaEm = -Infinity;
   let caladas = 0;
@@ -29,7 +38,7 @@ function criarVigiaTrava({ agora = Date.now, log, intervaloMs = INTERVALO_MS, li
 
   function tick() {
     const t = agora();
-    const atraso = t - ultimo - intervaloMs;
+    const atraso = Math.round(t - ultimo - intervaloMs);
     ultimo = t;
     if (atraso < limiteMs) return;
     if (t - ultimaLinhaEm < RESUMO_MS) {

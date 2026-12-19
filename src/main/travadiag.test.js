@@ -33,7 +33,33 @@ test('travadas seguidas dentro de 10 s viram um resumo, sem encher o log', () =>
   assert.equal(b.linhas.length, 1);
   b.avancar(10000 + INTERVALO_MS); // este tique tambem e uma travada (10 s)
   assert.equal(b.linhas.length, 2);
-  assert.match(b.linhas[1], /^\[diag\] main travou 10000 ms .*\+4 travadas antes desta, a maior de 1100 ms\)$/);
+  assert.match(b.linhas[1], new RegExp(`^\\[diag\\] main travou 10000 ms .*\\+4 travadas antes desta, a maior de `
+    + `${LIMITE_MS + 100} ms\\)$`));
+  assert.ok(LIMITE_MS <= 250, 'as travadas de 200 ms a 1 s (dez/2026) tem de aparecer');
+});
+
+test('travada de 300 ms aparece onde quer que caia entre dois tiques', () => {
+  const b = bancada();
+  b.avancar(INTERVALO_MS);
+  // Pior caso: a travada comeca logo depois de um tique; o seguinte sai quando ela acaba.
+  b.avancar(300 + 1);
+  assert.equal(b.linhas.length, 1, `tique de ${INTERVALO_MS} ms`);
+  assert.ok(300 - INTERVALO_MS >= LIMITE_MS);
+});
+
+test('o vigia mede por relogio monotonico: acerto do relogio da parede nao vira travada', () => {
+  const linhas = [];
+  const dateNow = Date.now;
+  let parede = dateNow();
+  try {
+    Date.now = () => parede; // antes de criar: um vigia com Date.now pegaria este
+    const vigia = criarVigiaTrava({ log: (s) => linhas.push(s) });
+    parede += 400; // o NTP adiantou o relogio 400 ms entre dois tiques
+    vigia.tick();
+  } finally {
+    Date.now = dateNow;
+  }
+  assert.deepEqual(linhas, []);
 });
 
 // ---------- Chamada sincrona demorada (logs de 12/2026) ----------

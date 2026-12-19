@@ -1,9 +1,14 @@
-// Recebe chunks de PCM float32 entrelacado via postMessage (ver
-// pcmInjector() em app.js) e devolve como audio "de verdade" pro grafo do
+// Recebe chunks de PCM float32 via postMessage e devolve como audio "de verdade" pro grafo do
 // Web Audio, através de um buffer circular por canal -- e a unica forma de
 // levar audio que nao veio de um <video>/<audio>/getUserMedia (nesse caso,
 // capturado nativamente fora do Chromium) pra dentro de um MediaStreamTrack
 // que o WebRTC aceita.
+//
+// Dois caminhos (dez/2026). O do servico de audio: o utilityProcess que captura manda o PCM entrelacado por
+// uma MessagePort que vem parar AQUI ({tipo:'porta'}), sem passar pelo main nem pela thread da pagina; os
+// dois travavam centenas de ms (216 avisos "main atrasado" em 17-18/12/2026) e o ring cortava e secava.
+// Com o jitter de ~1 ms dessa porta, o alvo cai para RING_SERVICO. O antigo, de reserva: main -> IPC ->
+// pagina, que desintercala e manda os planos pela porta do proprio node.
 //
 // O ALVO DE PLAYOUT, e por que ele existe (log de 2026-09-19, "o som saia
 // atrasado"): a captura nativa (WASAPI) e o AudioContext sao relogios
@@ -55,6 +60,20 @@ const DEFAULTS = {
   rampaFrames: 32,
 };
 
+// Caminho do servico de audio: a porta entrega cada bloco de 10 ms com ~1 ms de jitter (medido com o main e a
+// pagina travando 300 ms a cada 2 s), entao 40 ms de alvo bastam e o teto cai para 80 ms. Sao 40 ms a menos
+// de audio atrasado em relacao a tela: o WebRTC carimba o audio quando sai do ring, entao o que espera aqui
+// chega atrasado do outro lado e nenhum sincronismo do receptor desconta.
+// Numa maquina em que a entrega falha mesmo assim (jogo pesado; o Codex simulou 58,7 ms sem bloco: 40 ms de
+// alvo dava falta, 80 nao), o alvo sobe com a falta ate 60 ms, e nao desce na captura (PcmRing.alvoMax).
+const RING_SERVICO = {
+  tetoFrames: Math.round(48000 * 0.08),
+  alvoFrames: Math.round(48000 * 0.04),
+  alvoMaxFrames: Math.round(48000 * 0.06),
+  folgaFrames: Math.round(48000 * 0.01),
+  esperaMaxFrames: Math.round(48000 * 0.03),
+};
+
 /** Buffer circular por canal com alvo de playout e teto de atraso. Puro: sem
  * AudioWorklet, sem postMessage, pra regra ficar coberta em teste. */
 class PcmRing {
@@ -67,6 +86,9 @@ class PcmRing {
     // mecanica usam).
     this.alvo = Math.min(opts.alvoFrames ?? DEFAULTS.alvoFrames, this.teto);
     this.folga = opts.folgaFrames ?? DEFAULTS.folgaFrames;
+    // Alvo que sobe com a falta: um buraco que um alvo maior teria coberto sobe o alvo o tanto que faltou,
+    // ate alvoMax (que fica uma folga abaixo do teto). Sem alvoMaxFrames, o alvo e fixo.
+    this.alvoMax = Math.max(this.alvo, Math.min(opts.alvoMaxFrames ?? this.alvo, this.teto - this.folga));
     this.esperaMax = opts.esperaMaxFrames ?? DEFAULTS.esperaMaxFrames;
     this.buracoMax = opts.buracoMaxFrames ?? DEFAULTS.buracoMaxFrames;
     this.rampa = this.alvo > 0 ? (opts.rampaFrames ?? DEFAULTS.rampaFrames) : 0;
@@ -79,6 +101,7 @@ class PcmRing {
     this.relogio = 0; // quadros ja tocados, silencio incluso: o relogio dos buracos
     this.esperando = 0; // silencio tocado com audio no ring esperando o alvo
     this.secoEm = null; // relogio do primeiro quadro de silencio do buraco aberto
+    this.voltouEm = null; // relogio do primeiro quantum com audio de volta, com o buraco ainda aberto
     this.entrar = true; // o proximo audio vem depois de silencio: rampa de entrada
     this.droppedFrames = 0; // cortados pelo teto
     this.underruns = 0; // buracos: o ring secou tocando e o audio voltou em ate buracoMax
@@ -86,6 +109,17 @@ class PcmRing {
     this.pausas = 0; // secou e a fonte calou por mais que buracoMax
     this.aceleradoFrames = 0; // quadros a mais consumidos contra a deriva
     this.esticadoFrames = 0; // quadros a menos
+  }
+
+  /** Troca alvo e teto no meio da captura, com o que ja esta no ring: a do servico que seguiu no main passa
+   * a ter o jitter do IPC, que o RING_SERVICO nao cobre. */
+  redefinir(opts) {
+    this.teto = Math.min(opts.tetoFrames ?? this.teto, this.capacity);
+    this.alvo = Math.min(opts.alvoFrames ?? this.alvo, this.teto);
+    this.folga = opts.folgaFrames ?? this.folga;
+    this.alvoMax = Math.max(this.alvo, Math.min(opts.alvoMaxFrames ?? this.alvo, this.teto - this.folga));
+    this.esperaMax = opts.esperaMaxFrames ?? this.esperaMax;
+    this.#trim();
   }
 
   /** Quadros esperando pra tocar. E o atraso do playout em quadros. */
@@ -121,6 +155,30 @@ class PcmRing {
     return frames;
   }
 
+  /** Escreve PCM entrelacado, como vem do servico de audio direto para a worklet. Um laco por amostra
+   * (960 num bloco de 10 ms estereo) custa microssegundos; a pagina desintercalar exigiria passar por ela. */
+  writeInterleaved(samples, channels, frames) {
+    if (channels !== this.channels || !(samples instanceof Float32Array)) return 0;
+    const total = frames ?? Math.floor(samples.length / channels);
+    if (!(total > 0) || samples.length < total * channels) return 0;
+    const keptFrames = Math.min(total, this.capacity);
+    const skip = total - keptFrames;
+    for (let ch = 0; ch < channels; ch++) {
+      const buf = this.buffers[ch];
+      let w = (this.writeIdx[ch] + skip) % this.capacity;
+      for (let i = skip; i < total; i++) {
+        buf[w] = samples[i * channels + ch];
+        w = w + 1 === this.capacity ? 0 : w + 1;
+      }
+      const overflow = Math.max(0, this.available[ch] + total - this.capacity);
+      this.readIdx[ch] = (this.readIdx[ch] + overflow) % this.capacity;
+      this.writeIdx[ch] = (this.writeIdx[ch] + total) % this.capacity;
+      this.available[ch] = Math.min(this.capacity, this.available[ch] + total);
+    }
+    this.#trim();
+    return total;
+  }
+
   /** Corta o excesso acima do teto, pulando o audio mais VELHO. */
   #trim() {
     const excesso = this.available[0] - this.teto;
@@ -145,6 +203,7 @@ class PcmRing {
     this.relogio += n;
     const backlog = this.backlogFrames();
     if (!this.tocando) {
+      if (backlog > 0 && this.secoEm !== null && this.voltouEm === null) this.voltouEm = inicio;
       // Com audio no ring, toca ao juntar o alvo ou depois de esperaMax.
       if (backlog === 0 || (backlog < this.alvo && this.esperando < this.esperaMax)) {
         if (backlog > 0) this.esperando += n;
@@ -192,11 +251,20 @@ class PcmRing {
   /** O som voltou: o buraco aberto vira falta (ate buracoMax) ou pausa da fonte. */
   #fecharBuraco(inicio) {
     const buraco = inicio - this.secoEm;
+    // O que faltou de fato: do ring seco ate o audio voltar. O resto do buraco e a espera pelo alvo, que um
+    // alvo maior nao encurta; contada, ela levava qualquer falta direto ao maximo, e uma falta maior nao subia
+    // nada (revisao do Codex, 18/12/2026).
+    const falta = Math.max(0, (this.voltouEm ?? inicio) - this.secoEm);
     this.secoEm = null;
+    this.voltouEm = null;
     if (buraco > this.buracoMax) this.pausas += 1;
     else if (buraco > 0) {
       this.underruns += 1;
       this.underrunFrames += buraco;
+      // Falta maior que alvoMax e o programa calando, nao a entrega atrasando: essa nao mexe no alvo.
+      if (this.alvo < this.alvoMax && falta > 0 && falta <= this.alvoMax) {
+        this.alvo = Math.min(this.alvoMax, this.alvo + falta);
+      }
     }
   }
 
@@ -250,6 +318,9 @@ class PcmRing {
 
 // ~1 s de quanta de 128 quadros a 48 kHz: o maximo de relatorios por segundo.
 const RELATORIO_QUANTA = 375;
+// ~10 s: sem evento, sai um relatorio de rotina (`rotina: true`) com o atraso medio e o maximo desde o
+// comeco. O renderer nao avisa por ele; guarda para o resumo do fim da captura (dez/2026).
+const ROTINA_QUANTA = 3750;
 
 // O AudioWorklet nao tem require/import, entao o ring mora neste mesmo
 // arquivo. A base condicional deixa o modulo carregar no Node pro teste sem
@@ -259,39 +330,96 @@ const Base = typeof AudioWorkletProcessor === 'function' ? AudioWorkletProcessor
   : class { constructor() { this.port = { postMessage() {}, onmessage: null }; } };
 
 class PcmInjectorProcessor extends Base {
-  constructor() {
+  /** @param {{processorOptions?:{servico?:boolean, ring?:object}}} [options] servico: a captura vem pela
+   * porta do servico de audio (ring com RING_SERVICO); ring: parametros do PcmRing, por cima de tudo */
+  constructor(options = {}) {
     super();
-    this.ring = new PcmRing();
+    const o = options.processorOptions || {};
+    this.ring = new PcmRing(o.ring || (o.servico ? RING_SERVICO : {}));
+    this.ringDoServico = Boolean(o.servico); // o ring nasceu para a porta do servico (alvo menor)
+    this.fonte = null; // MessagePort do servico de audio, quando a captura vem por ele
+    this.via = null; // 'servico' ou 'main': por onde o PCM chega agora (vai no relatorio)
     // Sem evento nao ha relatorio: um 0/0 no comeco abria a janela de 10 s do
     // log no renderer e escondia o primeiro buraco de verdade.
     this.relatado = '0/0/0';
     this.quantaDesdeRelatorio = RELATORIO_QUANTA;
+    this.quantaDesdeRotina = 0;
+    // Atraso do playout desde o comeco: soma por quantum, quantos quanta e o maior visto.
+    this.quanta = 0;
+    this.somaBacklog = 0;
+    this.maxBacklog = 0;
     this.port.onmessage = (event) => {
-      const { planes, channels, frames } = event.data;
-      this.ring.write(planes, channels, frames);
+      const d = event.data || {};
+      if (d.tipo === 'porta') {
+        // O main ja segue nesta captura: a porta chegou depois do PCM dele (ela vem por window.postMessage, o
+        // PCM direto do IPC) e e de antes da troca; ligada, traria PCM velho (rodada 4 do Codex, 18/12/2026).
+        if (this.via === 'main') {
+          d.porta?.close?.();
+          return;
+        }
+        this.ligarFonte(d.porta);
+        return;
+      }
+      if (this.via !== 'main') {
+        // O servico deixou esta captura e o main seguiu nela, no mesmo id (main.js): a porta velha so traria
+        // PCM atrasado por cima do novo, e o ring passa ao alvo do caminho antigo, que cobre o jitter do IPC.
+        // Tambem quando o PCM do main chega antes da porta: o ring ainda era o do servico.
+        if (this.fonte) this.fonte.close?.();
+        if (this.fonte || this.ringDoServico) this.ring.redefinir(DEFAULTS);
+        this.fonte = null;
+        this.ringDoServico = false;
+        this.via = 'main';
+      }
+      this.ring.write(d.planes, d.channels, d.frames);
+    };
+  }
+
+  /** A porta do servico de audio: os blocos {samples, channels, frames} chegam nesta thread, direto ao ring. */
+  ligarFonte(porta) {
+    if (!porta || typeof porta.postMessage !== 'function') return;
+    if (this.fonte && this.fonte !== porta) this.fonte.close?.();
+    this.fonte = porta;
+    this.via = 'servico';
+    porta.onmessage = (event) => {
+      const d = event.data || {};
+      this.ring.writeInterleaved(d.samples, d.channels, d.frames);
     };
   }
 
   process(_inputs, outputs) {
     this.ring.read(outputs[0]);
+    const backlog = this.ring.backlogFrames();
+    this.quanta += 1;
+    this.somaBacklog += backlog;
+    if (backlog > this.maxBacklog) this.maxBacklog = backlog;
     // Corte e buraco sao os numeros que faltaram pra diagnosticar o som a
     // partir do log. O ajuste de deriva e rotina e vai junto so como contexto.
     this.quantaDesdeRelatorio += 1;
+    this.quantaDesdeRotina += 1;
     if (this.quantaDesdeRelatorio >= RELATORIO_QUANTA) {
       const r = this.ring;
       // A pausa entra: sem ela, a fonte que calou e voltou nao aparecia no log (rodada 4 do Codex).
       const assinatura = `${r.droppedFrames}/${r.underrunFrames}/${r.pausas}`;
-      if (assinatura !== this.relatado) {
+      const evento = assinatura !== this.relatado;
+      if (evento || this.quantaDesdeRotina >= ROTINA_QUANTA) {
         this.relatado = assinatura;
-        this.quantaDesdeRelatorio = 0;
+        // A rotina nao gasta a vez do proximo evento: um corte logo depois dela sai na hora (Codex, 18/12).
+        if (evento) this.quantaDesdeRelatorio = 0;
+        this.quantaDesdeRotina = 0;
         this.port.postMessage({
-          backlogFrames: r.backlogFrames(),
+          backlogFrames: backlog,
           droppedFrames: r.droppedFrames,
           underruns: r.underruns,
           underrunFrames: r.underrunFrames,
           aceleradoFrames: r.aceleradoFrames,
           esticadoFrames: r.esticadoFrames,
           pausas: r.pausas,
+          quanta: this.quanta,
+          backlogMedioFrames: this.somaBacklog / this.quanta,
+          backlogMaxFrames: this.maxBacklog,
+          alvoFrames: r.alvo,
+          via: this.via,
+          rotina: !evento,
         });
       }
     }
@@ -300,4 +428,4 @@ class PcmInjectorProcessor extends Base {
 }
 
 if (typeof registerProcessor === 'function') registerProcessor('pcm-injector', PcmInjectorProcessor);
-if (typeof module !== 'undefined') module.exports = { PcmRing, PcmInjectorProcessor, DEFAULTS };
+if (typeof module !== 'undefined') module.exports = { PcmRing, PcmInjectorProcessor, DEFAULTS, RING_SERVICO };
