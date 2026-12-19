@@ -25,6 +25,10 @@
   // Mesmos valores de MOTIVO_KEYFRAME em src/main/videonativo/constantes.js (secao 5.4 da spec).
   const MOTIVO = Object.freeze({ VENCIDO: 1, ERRO_DECODE: 2, SEM_REFERENCIA: 3, SEM_SPS_PPS: 4 });
 
+  // Peso de cada quadro novo na media da latencia do decode (dez/2026, sincronia com o audio): a 60 fps, meio
+  // segundo de quadros ja leva a media para perto do valor novo.
+  const PESO_LATENCIA = 0.1;
+
   const hex2 = (n) => n.toString(16).padStart(2, '0');
 
   /** SPS (sem codigo de inicio, comecando no cabecalho da NAL) do primeiro tipo 7 de `dados`. */
@@ -83,6 +87,8 @@
       this.aquecido = false; // ja saiu quadro desde o ultimo configure
       this.ultimo = null;
       this.fechado = false;
+      // Media movel (ms) do tempo entre a entrega e a saida do decoder; null antes do primeiro quadro que conta.
+      this.latenciaMs = null;
       this.contadores = {
         recebidos: 0, decodificados: 0, entregues: 0, sem_referencia: 0, fila_cheia: 0, frames_descartados: 0,
         erros: 0, configuracoes: 0, pedidos_keyframe: 0, sem_sps: 0,
@@ -165,6 +171,12 @@
 
     _saida(frame) {
       this.contadores.decodificados += 1;
+      // O timestamp do chunk e o instante da entrega (em us): a saida menos ele e o que o decode levou. O
+      // primeiro quadro depois de configurar (o decoder de hardware subindo, ~300 ms) nao entra na media.
+      const ms = this.agora() - Number(frame.timestamp) / 1000;
+      if (this.aquecido && Number.isFinite(ms) && ms >= 0) {
+        this.latenciaMs = this.latenciaMs === null ? ms : this.latenciaMs + (ms - this.latenciaMs) * PESO_LATENCIA;
+      }
       this.aquecido = true;
       // Gerador atrasado (aba escondida, renderer ocupado): fecha em vez de enfileirar.
       if (this.fechado || this.escritor.desiredSize === null || this.escritor.desiredSize <= 0) {

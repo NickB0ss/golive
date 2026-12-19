@@ -23,6 +23,10 @@
  * falha ganha um aviso discreto (`d.avisarNoTile`).
  * P4.4: a cada DIAG_MS, quem assiste escreve `[diag] nativo-tela` por sessao com o que o decoder fez no
  * intervalo (a linha `[diag] nativo-recepcao` do main diz o que chegou pela rede).
+ * Sincronia (dez/2026): o audio do tile vem do WebRTC, que espera no NetEq e na saida do som; o video nativo
+ * nao. Com a medida do audio (`audioRecebido`, da janela do getStats a cada ~2 s), cada quadro espera antes do
+ * decoder o atraso do audio menos o do decode (`seguraDoVideo`, ate 300 ms; nada sem audio no tile), e a linha
+ * `[nativo] sincronia` diz o atraso aplicado; a `[diag] nativo-tela` traz ele e a diferenca que sobra.
  * `d.ligado()` e a opcao "Video nativo" das Configuracoes (0.30.2, ligada por padrao): desligada, a
  * pessoa nao transmite pelo nativo e recusa as ofertas com "desligado" (fica so no WebRTC).
  *
@@ -64,17 +68,42 @@
   // retransmissao) junta na chegada o que saiu separado, e dois lotes caiam na mesma janela do servidor (rodada
   // 7). A 200 ms, a janela so passa de 10 se a sinalizacao juntar mais de 1 s de mensagens.
   const ESPACO_NATIVO_MS = 200;
+  // Sincronia com o audio (dez/2026). O video nativo nao passa pelo NetEq nem pela saida do som, e chegava a tela
+  // antes do audio WebRTC do mesmo tile: cada quadro espera, antes do decoder, o atraso medido do audio menos o
+  // que o proprio decode ja leva. Segura o quadro codificado, e nao o VideoFrame: quadro decodificado preso
+  // esgota os buffers do decoder de hardware. Ate SEGURA_MAX_MS (mais que isso e o audio com rede ruim, e
+  // segurar viraria fila); muda so com DEGRAU_MS de diferenca (cada mudanca e um tranco na imagem); medida sem
+  // renovacao por AUDIO_VALIDO_MS nao vale (a conexao do audio caiu ou e outra). FILA_MAX_QUADROS: com os timers
+  // da pagina escondida estrangulados, o mais velho sai na hora em vez de a fila crescer sem fim.
+  const SEGURA_MAX_MS = 300;
+  const DEGRAU_MS = 10;
+  const AUDIO_VALIDO_MS = 15000;
+  const FILA_MAX_QUADROS = 64;
+  // O que o som ja esperou em quem transmite antes de entrar no WebRTC: o alvo do ring da worklet do servico
+  // de audio (RING_SERVICO em pcm-injector-worklet.js). O resto do caminho de la (captura, quadro de 20 ms do
+  // Opus, contra captura e encoder do golive-media) fica perto de empatar. E estimativa: a linha da sincronia
+  // mostra a parte dela separada, para calibrar com os logs.
+  const AUDIO_NA_ORIGEM_MS = 40;
   // Contadores do DecodificadorNativo na linha [diag], como delta do intervalo: nome na linha -> contador.
   const CAMPOS_DIAG = [['recebidos', 'recebidos'], ['decodificados', 'decodificados'], ['na_tela', 'entregues'],
     ['descartados', 'frames_descartados'], ['sem_referencia', 'sem_referencia'], ['fila_cheia', 'fila_cheia'],
     ['erros', 'erros'], ['keyframes_pedidos', 'pedidos_keyframe']];
+
+  /** Quanto segurar o video nativo (ms): o atraso do audio menos o do decode, de 0 a SEGURA_MAX_MS; 0 sem audio
+   * no tile ou sem medida dele. */
+  function seguraDoVideo({ temAudio, audioMs, videoMs }) {
+    if (!temAudio || !Number.isFinite(audioMs)) return 0;
+    const ms = Math.round(audioMs - (Number.isFinite(videoMs) ? videoMs : 0));
+    return Math.min(SEGURA_MAX_MS, Math.max(0, ms));
+  }
 
   /**
    * @param {{api:object, enviarSinal:(m:object) => void, meuId:() => string,
    *   tileIdFor:(peerId:string, kind:string) => string, streamWebrtc:(tileId:string) => any,
    *   mostrarNoTile:(tileId:string, stream:any) => void, criarDecodificador:(op:object) => any,
    *   criarStream:(tracks:any[]) => any, podeReceber:() => boolean, log?:(l:string) => void,
-   *   avisarNoTile?:(tileId:string, motivo:string) => void, agora?:() => number}} d
+   *   avisarNoTile?:(tileId:string, motivo:string) => void, agora?:() => number,
+   *   relogioVideo?:() => number}} d
    */
   function criarSalaNativa(d) {
     const logger = { log: d.log || (() => {}) };
@@ -192,7 +221,11 @@
       esquecerEspera(sessao);
       if (peerId !== undefined && sessaoDoPeer(peerId) === null) cobrir(peerId, false);
     }
-    const recepcao = new Map(); // sessao -> {origem, de, tileId, dec, ativo, stream}
+    const recepcao = new Map(); // sessao -> {origem, de, tileId, dec, ativo, stream, fila, filaTimer, segura}
+    // Sincronia com o audio: a ultima medida do audio de cada tile ({bufferMs, saidaMs, ms, em}), e o relogio
+    // monotonico dos quadros segurados.
+    const audioDoTile = new Map();
+    const agoraVideo = d.relogioVideo || (() => performance.now());
     // Ofertas esperando o main (porta UDP e firewall, que podem levar segundos na primeira vez): um
     // nativo-fim delas, ou uma oferta mais nova da mesma origem, chega antes de elas entrarem em `recepcao`.
     const pendentes = new Map(); // sessao -> {origem, de, cancelada}
@@ -447,8 +480,10 @@
         },
       });
       const e = { origem: String(msg.origem), de: String(msg.from), tileId: d.tileIdFor(String(msg.origem), 'screen'),
-        dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0, diag: { em: agora(), anterior: {} } };
+        dec, ativo: false, stream: null, decodificados: 0, recebidosNoDecode: 0, diag: { em: agora(), anterior: {} },
+        fila: [], filaTimer: null, segura: 0 };
       recepcao.set(sessao, e);
+      sincronizar(sessao, e); // o tile ja medido segura desde o primeiro quadro
       // Fora da vez (a fila segurou a resposta), a recepcao pode ter acabado: o aceite dela nao sai, ou quem
       // transmite subiria o exe para uma sessao que ja nao existe deste lado (rodada 7 do Codex, 19/12/2026).
       responder({ aceita: true, porta: r.porta }, { vale: () => recepcao.get(sessao) === e });
@@ -472,6 +507,10 @@
       const e = recepcao.get(sessao);
       if (!e) return;
       recepcao.delete(sessao);
+      // Os quadros segurados (sincronia) eram desta sessao: nada mais vai ao decoder fechado.
+      if (e.filaTimer !== null) cancelar(e.filaTimer);
+      e.filaTimer = null;
+      e.fila.length = 0;
       try { e.dec.fechar(); } catch { /* ja fechado */ }
       if (e.ativo) {
         const webrtc = d.streamWebrtc(e.tileId);
@@ -483,14 +522,104 @@
       if (avisar) sinal({ type: 'nativo-fim', to: e.de, sessao, motivo });
     }
 
-    /** P4.4: linha [diag] da sessao a cada DIAG_MS (so quando chega quadro: pausada, nao escreve). */
+    /** P4.4: linha [diag] da sessao a cada DIAG_MS (so quando chega quadro: pausada, nao escreve). No fim, o
+     * atraso que a sincronia aplica ao video e a diferenca que ainda sobra para o audio (? sem medida dele). */
     function diag(sessao, e) {
       const t = agora();
       if (t - e.diag.em < DIAG_MS) return;
       const c = e.dec.contadores;
       const campos = CAMPOS_DIAG.map(([nome, k]) => `${nome}=${(c[k] || 0) - (e.diag.anterior[k] || 0)}`).join(' ');
-      logger.log(`[diag] nativo-tela: tile=${e.tileId} sessao=${sessao} ${campos}`);
+      const a = temAudio(e.tileId) ? medidaDe(e.tileId) : null;
+      const dif = a ? Math.round(a.ms - latenciaDe(e) - e.segura) : '?';
+      logger.log(`[diag] nativo-tela: tile=${e.tileId} sessao=${sessao} ${campos} segurado=${e.segura} dif=${dif}`);
       e.diag = { em: t, anterior: { ...c } };
+    }
+
+    // ------------------------------------------------------------ sincronia com o audio
+
+    function temAudio(tileId) {
+      const s = d.streamWebrtc(tileId);
+      return Boolean(s && s.getAudioTracks && s.getAudioTracks().length);
+    }
+    /** A medida do audio do tile, enquanto vale (AUDIO_VALIDO_MS). */
+    function medidaDe(tileId) {
+      const a = audioDoTile.get(tileId);
+      return a && agoraVideo() - a.em <= AUDIO_VALIDO_MS ? a : null;
+    }
+    const latenciaDe = (e) => (Number.isFinite(e.dec.latenciaMs) ? e.dec.latenciaMs : 0);
+
+    /** Recalcula quanto segurar o video da sessao; se mudou, escreve a linha e solta o que ja pode sair. */
+    function sincronizar(sessao, e) {
+      const com = temAudio(e.tileId);
+      const a = com ? medidaDe(e.tileId) : null;
+      const videoMs = latenciaDe(e);
+      const alvo = seguraDoVideo({ temAudio: com, audioMs: a ? a.ms : null, videoMs });
+      // Para 0 (sem audio, sem medida, video ja atrasado) muda na hora; no resto, so com DEGRAU_MS.
+      if (alvo === e.segura || (alvo > 0 && Math.abs(alvo - e.segura) < DEGRAU_MS)) return;
+      const era = e.segura;
+      e.segura = alvo;
+      let porque = com ? 'sem medida do audio' : 'tile sem audio';
+      if (a) {
+        const saida = a.saidaMs === null ? '?' : Math.round(a.saidaMs);
+        const partes = `buffer ${Math.round(a.bufferMs)} + saida ${saida} + origem ${AUDIO_NA_ORIGEM_MS}`;
+        porque = `audio ${Math.round(a.ms)} ms = ${partes}; decode ${Math.round(videoMs)} ms`;
+      }
+      logger.log(`[nativo] sincronia tile=${e.tileId} sessao=${sessao}: video segurado ${alvo} ms (era ${era}; `
+        + `${porque})`);
+      // O que ja esperou o novo atraso sai agora; o resto espera o que falta dele.
+      if (e.filaTimer !== null) cancelar(e.filaTimer);
+      e.filaTimer = null;
+      soltarFila(sessao, e);
+    }
+
+    /** A janela do audio de uma entrada de tela (rxstats.audioWindow), pelo tile da origem: a medida que a
+     * sincronia usa. Sem a espera no buffer (nada emitido na janela), nao e medida. */
+    function audioRecebido(tileId, janela) {
+      if (!janela || !Number.isFinite(janela.bufferMs)) return;
+      const id = String(tileId);
+      const saidaMs = Number.isFinite(janela.saidaMs) ? janela.saidaMs : null;
+      const ms = janela.bufferMs + (saidaMs || 0) + AUDIO_NA_ORIGEM_MS;
+      audioDoTile.set(id, { bufferMs: janela.bufferMs, saidaMs, ms, em: agoraVideo() });
+      for (const [sessao, e] of recepcao) if (e.tileId === id) sincronizar(sessao, e);
+    }
+
+    /** Solta, em ordem, os quadros segurados que ja esperaram o atraso (e os que passam do teto da fila); arma o
+     * timer do proximo, se ainda nao ha um (o que dispara cedo so olha de novo). */
+    function soltarFila(sessao, e) {
+      while (e.fila.length) {
+        const falta = e.fila[0].chegou + e.segura - agoraVideo();
+        if (falta > 0 && e.fila.length <= FILA_MAX_QUADROS) {
+          if (e.filaTimer === null) {
+            e.filaTimer = esperar(() => {
+              e.filaTimer = null;
+              if (recepcao.get(sessao) === e) soltarFila(sessao, e);
+            }, falta);
+          }
+          return;
+        }
+        processar(sessao, e, e.fila.shift().q);
+        if (recepcao.get(sessao) !== e) return; // a sessao acabou (falha) no meio
+      }
+    }
+
+    /** O quadro vai ao decoder: o tile troca no primeiro na tela, e os vigias decidem se o nativo segue. */
+    function processar(sessao, e, q) {
+      e.dec.entregar(q);
+      if (!e.ativo && e.dec.contadores.entregues > 0) ativar(e);
+      // Nunca ficar sem imagem: decoder que erra em seguida, ~2 s de quadros sem nenhum na tela, ou,
+      // ja no nativo, ~5 s de quadros sem nenhum decodificado, encerra a sessao e quem transmite
+      // religa o video WebRTC deste espectador.
+      const c = e.dec.contadores;
+      if (c.decodificados > e.decodificados) {
+        e.decodificados = c.decodificados;
+        e.recebidosNoDecode = c.recebidos;
+      }
+      const travou = e.ativo && c.recebidos - e.recebidosNoDecode >= MAX_QUADROS_SEM_DECODIFICAR;
+      if (c.erros >= MAX_ERROS_DECODER || (!e.ativo && c.recebidos >= MAX_QUADROS_SEM_IMAGEM) || travou) {
+        const conta = `erros=${c.erros}, recebidos=${c.recebidos}, decodificados=${c.decodificados}`;
+        logger.log(`[nativo] sessao ${sessao} sem imagem (${conta}); volta ao WebRTC`);
+        encerrarRecepcao(sessao, 'falha', { avisar: true });
+      }
     }
 
     /** A MessagePort dos quadros (uma por pagina). */
@@ -500,23 +629,15 @@
         const q = ev.data;
         const e = q && recepcao.get(q.sessao);
         if (!e) return;
-        e.dec.entregar(q);
-        diag(q.sessao, e);
-        if (!e.ativo && e.dec.contadores.entregues > 0) ativar(e);
-        // Nunca ficar sem imagem: decoder que erra em seguida, ~2 s de quadros sem nenhum na tela, ou,
-        // ja no nativo, ~5 s de quadros sem nenhum decodificado, encerra a sessao e quem transmite
-        // religa o video WebRTC deste espectador.
-        const c = e.dec.contadores;
-        if (c.decodificados > e.decodificados) {
-          e.decodificados = c.decodificados;
-          e.recebidosNoDecode = c.recebidos;
+        // A medida do audio envelheceu: o video volta a sair na hora (e os segurados saem junto, em ordem).
+        if (e.segura > 0 && !medidaDe(e.tileId)) sincronizar(q.sessao, e);
+        if (e.segura > 0 || e.fila.length) {
+          e.fila.push({ q, chegou: agoraVideo() });
+          soltarFila(q.sessao, e);
+        } else {
+          processar(q.sessao, e, q);
         }
-        const travou = e.ativo && c.recebidos - e.recebidosNoDecode >= MAX_QUADROS_SEM_DECODIFICAR;
-        if (c.erros >= MAX_ERROS_DECODER || (!e.ativo && c.recebidos >= MAX_QUADROS_SEM_IMAGEM) || travou) {
-          const conta = `erros=${c.erros}, recebidos=${c.recebidos}, decodificados=${c.decodificados}`;
-          logger.log(`[nativo] sessao ${q.sessao} sem imagem (${conta}); volta ao WebRTC`);
-          encerrarRecepcao(q.sessao, 'falha', { avisar: true });
-        }
+        if (recepcao.get(q.sessao) === e) diag(q.sessao, e);
       };
       if (p.start) p.start();
     }
@@ -524,6 +645,8 @@
     /** Stream para o tile quando o WebRTC entrega (ou refaz) a conexao: com sessao nativa ativa,
      * o video continua o nativo e so o audio vem da conexao nova. */
     function streamParaTile(tileId, webrtcStream) {
+      // A conexao nova pode ter ou nao audio: a sincronia do video de cada sessao do tile segue ela.
+      for (const [sessao, e] of recepcao) if (e.tileId === tileId) sincronizar(sessao, e);
       for (const e of recepcao.values()) {
         if (e.tileId === tileId && e.ativo) {
           const audio = webrtcStream && webrtcStream.getAudioTracks ? webrtcStream.getAudioTracks() : [];
@@ -613,6 +736,7 @@
       tentativas.delete(id);
       esquecerLenta(id);
       cobertos.delete(id); // saiu: nada a religar
+      audioDoTile.delete(d.tileIdFor(id, 'screen')); // a medida do som era da conexao dele
       for (const [sessao, e] of [...recepcao]) if (e.origem === id || e.de === id) encerrarRecepcao(sessao, 'fim');
       for (const p of pendentes.values()) if (p.origem === id || p.de === id) p.cancelada = true;
     }
@@ -638,6 +762,7 @@
       // O que esperava a vez na fila e da malha velha: com ids novos, um deles pode ser outra pessoa.
       saida.length = 0;
       ofertasVistas.clear();
+      audioDoTile.clear(); // medidas das conexoes da malha velha
       for (const sessao of [...recepcao.keys()]) encerrarRecepcao(sessao, 'fim');
       for (const p of pendentes.values()) p.cancelada = true;
       ultimaOferta.clear();
@@ -654,7 +779,7 @@
 
     return {
       iniciarEnvio, ofertar, pararEnvio, pausar, aoMensagem, aoEventoMain, aoPorta, streamParaTile, peerSaiu,
-      encerrarRecepcoes, encerrarTudo,
+      encerrarRecepcoes, encerrarTudo, audioRecebido,
       /** O video nativo ja chega a este espectador (o app mantem o WebRTC de video dele suspenso). */
       cobre: (peerId) => cobertos.has(String(peerId)),
       /** O nativo dispensa o video WebRTC deste espectador: ele E os filhos dele na arvore recebem o
@@ -671,7 +796,8 @@
     };
   }
 
-  const api = { criarSalaNativa, MAX_ERROS_DECODER, MAX_QUADROS_SEM_IMAGEM, MAX_QUADROS_SEM_DECODIFICAR };
+  const api = { criarSalaNativa, seguraDoVideo, MAX_ERROS_DECODER, MAX_QUADROS_SEM_IMAGEM, MAX_QUADROS_SEM_DECODIFICAR,
+    SEGURA_MAX_MS, AUDIO_NA_ORIGEM_MS };
   root.GoLive = root.GoLive || {};
   root.GoLive.videonativoSala = api;
   if (typeof module !== 'undefined') module.exports = api;

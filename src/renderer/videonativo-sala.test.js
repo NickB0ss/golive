@@ -1,11 +1,11 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { criarSalaNativa } = require('./videonativo-sala');
+const { criarSalaNativa, seguraDoVideo, SEGURA_MAX_MS, AUDIO_NA_ORIGEM_MS } = require('./videonativo-sala');
 
 /** Sala com tudo de mentira. `habilitado`: envio nativo ligado; `podeReceber`: navegador com decoder. */
 function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, agora, segurar = false,
-  segurarSessao = false, segurarAceite = false, relogioFila, falharSinais = 0 } = {}) {
+  segurarSessao = false, segurarAceite = false, relogioFila, relogioVideo, falharSinais = 0 } = {}) {
   const partidas = []; // com `segurar`, cada iniciarEnvio do main espera o teste resolver (partidas[i](r))
   const sessoes = []; // com `segurarSessao`, cada novaSessao espera: sessoes[i]() a solta com a sessao dela
   const aceites = []; // com `segurarAceite`, cada aceitarOferta espera aceites[i](r)
@@ -80,6 +80,7 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, 
     },
     cancelar: (t) => { if (t) t.vivo = false; },
     ...(agora ? { agora } : {}),
+    ...(relogioVideo ? { relogioVideo } : {}),
     ...(ligado === undefined ? {} : { ligado: typeof ligado === 'function' ? ligado : () => ligado }),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
@@ -458,6 +459,7 @@ test('P4.4: linha [diag] nativo-tela a cada 10 s por sessao, com o que o decoder
   assert.equal(linhas.length, 1);
   assert.match(linhas[0], /tile=5 sessao=7 recebidos=\d+ decodificados=\d+ na_tela=\d+ /);
   assert.match(linhas[0], /descartados=0 sem_referencia=0 fila_cheia=0 erros=0 keyframes_pedidos=0/);
+  assert.match(linhas[0], / segurado=0 dif=\?$/, 'sem medida do audio');
 });
 
 test('cobertura de relay: o nativo so dispensa o WebRTC se os filhos dele tambem recebem o nativo', async () => {
@@ -1068,4 +1070,147 @@ test('fila da sinalizacao: relogio que volta (ajuste para tras) nao a deixa para
   vez.vivo = false;
   vez.fn();
   assert.equal(sinais.length, 2);
+});
+
+// ------------------------------------------------------------ sincronia com o audio (dez/2026)
+//
+// O video nativo nao passa pelo NetEq e chegava a tela antes do som do WebRTC: o quadro espera, antes do
+// decoder, o atraso medido do audio do tile menos o que o proprio decode ja leva.
+
+test('seguraDoVideo: atraso do audio menos o do decode, de 0 ao teto, e nada sem audio ou sem medida', () => {
+  assert.equal(SEGURA_MAX_MS, 300);
+  assert.equal(AUDIO_NA_ORIGEM_MS, 40);
+  assert.equal(seguraDoVideo({ temAudio: true, audioMs: 190, videoMs: 25 }), 165);
+  assert.equal(seguraDoVideo({ temAudio: true, audioMs: 190.6, videoMs: null }), 191);
+  assert.equal(seguraDoVideo({ temAudio: true, audioMs: 900, videoMs: 10 }), 300, 'teto: nao vira fila');
+  assert.equal(seguraDoVideo({ temAudio: true, audioMs: 30, videoMs: 50 }), 0, 'o video ja e o mais lento');
+  assert.equal(seguraDoVideo({ temAudio: false, audioMs: 190, videoMs: 0 }), 0, 'tile sem audio');
+  assert.equal(seguraDoVideo({ temAudio: true, audioMs: null, videoMs: 0 }), 0, 'sem medida');
+});
+
+/** Quadro delta `q` da sessao 7 pela porta. */
+const quadroDe = (porta) => (q) => porta.onmessage({ data: { sessao: 7, quadro: q, keyframe: false,
+  dados: new Uint8Array(4) } });
+const entregues = (m) => m.decs[0].recebidos.map((q) => q.quadro);
+const vivos = (m) => m.timers.filter((x) => x.vivo).map((x) => x.ms);
+const linhasSincronia = (m) => m.logs.filter((l) => l.startsWith('[nativo] sincronia'));
+
+test('sincronia: o quadro nativo espera o atraso do audio do tile antes do decoder, em ordem', async () => {
+  let t = 0;
+  const m = montar({ relogioVideo: () => t });
+  const porta = await recepcaoAtiva(m);
+  const quadro = quadroDe(porta);
+  m.decs[0].latenciaMs = 25;
+  // buffer 120 + saida 30 + origem 40 = 190 ms de audio; o decode ja leva 25.
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 });
+  assert.deepEqual(linhasSincronia(m), ['[nativo] sincronia tile=5 sessao=7: video segurado 165 ms (era 0; '
+    + 'audio 190 ms = buffer 120 + saida 30 + origem 40; decode 25 ms)']);
+  quadro(2);
+  t = 100;
+  quadro(3);
+  assert.deepEqual(entregues(m), [1], 'os dois esperam');
+  assert.deepEqual(vivos(m), [165]);
+  t = 165;
+  m.dispararTimers();
+  assert.deepEqual(entregues(m), [1, 2]);
+  assert.deepEqual(vivos(m), [100], 'o seguinte espera o resto do dele');
+  t = 265;
+  m.dispararTimers();
+  assert.deepEqual(entregues(m), [1, 2, 3]);
+});
+
+test('sincronia: tile sem audio nao segura nada, mesmo com medida', async () => {
+  const m = montar({ relogioVideo: () => 0 });
+  const porta = await recepcaoAtiva(m);
+  m.webrtc.set('5', { getAudioTracks: () => [] });
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 });
+  quadroDe(porta)(2);
+  assert.deepEqual(entregues(m), [1, 2]);
+  assert.deepEqual(linhasSincronia(m), []);
+});
+
+test('sincronia: o atraso muda so com 10 ms ou mais de diferenca, ate o teto de 300 ms', async () => {
+  const m = montar({ relogioVideo: () => 0 });
+  await recepcaoAtiva(m);
+  m.sala.audioRecebido('5', { bufferMs: 100, saidaMs: 0 }); // 140
+  m.sala.audioRecebido('5', { bufferMs: 108, saidaMs: 0 }); // 148: fica 140
+  assert.equal(linhasSincronia(m).length, 1);
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: null }); // 160, sem a medida da saida
+  assert.match(linhasSincronia(m).at(-1),
+    /segurado 160 ms \(era 140; audio 160 ms = buffer 120 \+ saida \? \+ origem 40;/);
+  m.sala.audioRecebido('5', { bufferMs: 2000, saidaMs: 30 });
+  assert.match(linhasSincronia(m).at(-1), /segurado 300 ms \(era 160; audio 2070 ms/);
+  m.sala.audioRecebido('5', { bufferMs: null, saidaMs: 30 }); // nada emitido na janela: nao e medida
+  m.sala.audioRecebido('5', null);
+  assert.equal(linhasSincronia(m).length, 3);
+});
+
+test('sincronia: sem medida nova do audio por 15 s, o video volta a sair na hora, em ordem', async () => {
+  let t = 0;
+  const m = montar({ relogioVideo: () => t });
+  const porta = await recepcaoAtiva(m);
+  const quadro = quadroDe(porta);
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 }); // 190
+  quadro(2);
+  t = 14000;
+  quadro(3);
+  assert.deepEqual(entregues(m), [1, 2], 'a medida ainda vale: o 2 ja esperou, o 3 espera');
+  t = 15001;
+  quadro(4);
+  assert.deepEqual(entregues(m), [1, 2, 3, 4]);
+  assert.equal(linhasSincronia(m).at(-1), '[nativo] sincronia tile=5 sessao=7: video segurado 0 ms (era 190; '
+    + 'sem medida do audio)');
+  assert.deepEqual(vivos(m), [], 'o timer do segurado caiu junto');
+});
+
+test('sincronia: a sessao que acaba com quadros segurados nao entrega mais nada', async () => {
+  let t = 0;
+  const m = montar({ relogioVideo: () => t });
+  const porta = await recepcaoAtiva(m);
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 });
+  quadroDe(porta)(2);
+  const [timer] = m.timers.filter((x) => x.vivo);
+  await m.sala.aoMensagem({ type: 'nativo-fim', from: '5', sessao: 7, motivo: 'fim' });
+  assert.equal(timer.vivo, false);
+  t = 500;
+  timer.fn(); // disparado mesmo assim (corrida com o cancelamento)
+  assert.deepEqual(entregues(m), [1]);
+});
+
+test('sincronia: a sessao que abre num tile ja medido segura desde o primeiro quadro', async () => {
+  let t = 0;
+  const m = montar({ relogioVideo: () => t });
+  m.webrtc.set('5', m.streamFalso('rtc'));
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 });
+  const porta = { postMessage() {}, start() {} };
+  m.sala.aoPorta(porta);
+  await m.sala.aoMensagem({ type: 'nativo-oferta', from: '5', origem: '5', sessao: 7, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  porta.onmessage({ data: { sessao: 7, quadro: 1, keyframe: true, dados: new Uint8Array(4) } });
+  assert.deepEqual(entregues(m), []);
+  t = 190;
+  m.dispararTimers();
+  assert.deepEqual(entregues(m), [1]);
+});
+
+test('sincronia: a linha [diag] nativo-tela diz o atraso aplicado e a diferenca que sobra', async () => {
+  let t = 0;
+  const m = montar({ agora: () => t, relogioVideo: () => t });
+  const porta = await recepcaoAtiva(m);
+  m.decs[0].latenciaMs = 25;
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 }); // 165
+  m.sala.audioRecebido('5', { bufferMs: 125, saidaMs: 30 }); // 170: menos de 10 ms, fica 165 e sobram 5
+  t = 10000;
+  quadroDe(porta)(2);
+  const linha = m.logs.find((l) => l.startsWith('[diag] nativo-tela:'));
+  assert.match(linha, / segurado=165 dif=5$/);
+});
+
+test('sincronia: com os timers estrangulados (pagina escondida), a fila nao passa de 64 quadros', async () => {
+  const m = montar({ relogioVideo: () => 0 }); // o relogio nao anda: nada venceria a espera
+  const porta = await recepcaoAtiva(m);
+  m.sala.audioRecebido('5', { bufferMs: 120, saidaMs: 30 });
+  const quadro = quadroDe(porta);
+  for (let q = 2; q <= 71; q += 1) quadro(q);
+  assert.deepEqual(entregues(m), [1, 2, 3, 4, 5, 6, 7], 'os mais velhos saem, em ordem');
 });

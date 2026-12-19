@@ -46,6 +46,18 @@ test('quase vale contra qualquer forma', () => {
   assert.ok(desenha.quase('casa', 'housr'));
 });
 
+// O id nao e o que se digita ('guarda_chuva' nao acerta guarda-chuva): quem chuta, e o e2e da Mesa, usa a palavra
+// como ela aparece. Toda palavra do banco acerta assim em cada lingua, e com uma letra a mais e "quase".
+test('banco: a palavra mostrada em cada lingua acerta, e com uma letra a mais e quase', () => {
+  for (const p of desenha.PALAVRAS) {
+    for (const idioma of ['pt-BR', 'en', 'es']) {
+      const mostrada = desenha.palavraEm(p.id, idioma);
+      assert.ok(desenha.acertou(p.id, mostrada.toUpperCase()), `${p.id} ${idioma}: ${mostrada}`);
+      assert.ok(!desenha.acertou(p.id, `${mostrada}x`) && desenha.quase(p.id, `${mostrada}x`), `${p.id} ${idioma}`);
+    }
+  }
+});
+
 test('o estado guarda id, nao texto', () => {
   let s = entramTodos(desenha.init());
   s = passo(s, { kind: 'start' }, '1');

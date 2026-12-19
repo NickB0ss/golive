@@ -23,6 +23,9 @@ const desenha = require('../src/renderer/mesa-modules/desenha');
 require('../src/renderer/mesa-modules/index');
 
 const DEADLINE_MS = 5000;
+// O palpite e a palavra como a pessoa a ve, nunca o id da lista: ids como 'guarda_chuva' e 'arco_iris' nao
+// sao palpite valido, e o teste falhava sempre que o sorteio caia num deles.
+const chuteDe = (id) => desenha.palavraEm(id, 'pt-BR');
 let nonceSeq = 0;
 
 function criarCliente(port, rotulo) {
@@ -246,7 +249,7 @@ test('o palpite certo de um nao vaza pra quem ainda nao acertou; depois que os d
   naoVaza(caio, palavra, 'Caio (antes de acertar)');
 
   // Bia acerta.
-  const acertouBia = await bia.joga(id, { kind: 'guess', text: palavra.toUpperCase() });
+  const acertouBia = await bia.joga(id, { kind: 'guess', text: chuteDe(palavra).toUpperCase() });
   assert.equal(acertouBia.state.iGuessed, true);
   assert.equal(acertouBia.state.word, palavra, 'agora que acertou, a propria view da Bia mostra');
 
@@ -263,7 +266,7 @@ test('o palpite certo de um nao vaza pra quem ainda nao acertou; depois que os d
   naoVaza(caio, palavra, 'Caio (Bia ja acertou, ele ainda nao)');
 
   // Caio acerta: agora os dois acertaram, a rodada fecha e revela pra todos.
-  const acertouCaio = await caio.joga(id, { kind: 'guess', text: palavra });
+  const acertouCaio = await caio.joga(id, { kind: 'guess', text: chuteDe(palavra) });
   assert.equal(acertouCaio.state.phase, 'choosing', 'todos acertaram: proxima rodada');
   assert.equal(acertouCaio.state.lastRound.word, palavra);
   const vAnaDepois = await ana.esperaMsg(
@@ -278,7 +281,7 @@ test('"quase" (uma letra de diferenca) avisa so quem chutou -- ninguem mais rece
   const { ana, bia, caio, id } = await cena(p);
   const escolhida = await ana.joga(id, { kind: 'choose', index: 0 });
   const palavra = escolhida.state.word;
-  const quase = `${palavra}x`;
+  const quase = `${chuteDe(palavra)}x`;
 
   const respBia = await bia.joga(id, { kind: 'guess', text: quase });
   assert.equal(respBia.state.event.kind, 'close');

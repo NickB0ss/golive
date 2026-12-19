@@ -113,12 +113,18 @@
       'jitterBufferDelay', 'jitterBufferEmittedCount', 'jitterBufferTargetDelay']) {
       sample[field] = tx.aggregate(rtp, field);
     }
+    // A saida do som (media-playout, do playoutId): o que ele ainda espera depois do NetEq ate a placa de som.
+    const saida = tx.referenced(stats, rtp, 'playoutId', (s) => s.type === 'media-playout');
+    sample.playoutIds = saida?.id || '';
+    sample.totalPlayoutDelay = tx.numeric(saida?.totalPlayoutDelay);
+    sample.totalSamplesCount = tx.numeric(saida?.totalSamplesCount);
     return sample;
   }
 
   /** Janela entre duas amostras de audio da MESMA entrada: % das amostras tocadas que foram inventadas,
    * quanto disso foi silencio, buracos novos, se o RTP parou e quanto o som esperou no buffer do NetEq
-   * (bufferMs, e o alvo dele em alvoMs; dez/2026). Sao numeros so do audio: quanto o som espera aqui, nao
+   * (bufferMs, e o alvo dele em alvoMs; dez/2026) e dai ate a placa de som (saidaMs, do media-playout; a
+   * sincronia do video nativo soma os dois). Sao numeros so do audio: quanto o som espera aqui, nao
    * quanto ele esta atras da tela, que depende tambem do caminho do video (o nativo nao passa pelo NetEq).
    * null sem amostra anterior, com troca de RTP (conexao nova) ou sem os campos -- ausencia nao e
    * diagnostico; sem os campos do buffer, so eles ficam null. */
@@ -134,6 +140,10 @@
       const soma = tx.delta(cur, prev, campo);
       return soma != null && emitidas > 0 ? (soma * 1000) / emitidas : null;
     };
+    // Saida: por amostra tocada, e so na mesma (outra placa de som tem outros contadores).
+    const tocadas = cur.playoutIds && cur.playoutIds === prev.playoutIds
+      ? tx.delta(cur, prev, 'totalSamplesCount') : null;
+    const espera = tocadas > 0 ? tx.delta(cur, prev, 'totalPlayoutDelay') : null;
     return {
       concealedPct: pct(inventadas),
       silentPct: pct(silencio),
@@ -141,6 +151,7 @@
       rtpParado: tx.delta(cur, prev, 'packetsReceived') === 0,
       bufferMs: porAmostra('jitterBufferDelay'),
       alvoMs: porAmostra('jitterBufferTargetDelay'),
+      saidaMs: espera != null ? (espera * 1000) / tocadas : null,
     };
   }
 

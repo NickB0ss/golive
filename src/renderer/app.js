@@ -441,7 +441,8 @@
 
   // Uma linha quando o audio de uma entrada falhou na janela (~2 s, refreshStallTransport): RTP parado,
   // mais de 5 % do que tocou inventado pelo NetEq (pacote que nao chegou a tempo), ou o som esperando
-  // 150 ms ou mais no buffer dele. No maximo uma a cada 10 s por entrada, com o estado da PC.
+  // 150 ms ou mais no buffer dele. No maximo uma a cada 10 s por entrada, com o estado da PC. Devolve a janela
+  // (null sem ela), com ou sem aviso: a sincronia do video nativo usa a espera do som.
   function logAudioRecebido(rxKey, pc, peerId, kind, sample) {
     if (!pcNumero.has(pc)) pcNumero.set(pc, proximoPcNumero++);
     let porEntrada = rxAudioPrev.get(pc);
@@ -449,10 +450,10 @@
     const janela = rxstats.audioWindow(sample, porEntrada.get(rxKey));
     porEntrada.set(rxKey, sample);
     const bufferAlto = janela?.bufferMs != null && janela.bufferMs >= RX_AUDIO_BUFFER_ALTO_MS;
-    if (!janela || (!janela.rtpParado && janela.concealedPct < RX_AUDIO_INVENTADO_PCT && !bufferAlto)) return;
+    if (!janela || (!janela.rtpParado && janela.concealedPct < RX_AUDIO_INVENTADO_PCT && !bufferAlto)) return janela;
     const agora = Date.now();
     const ultimo = rxAudioAviso.get(rxKey);
-    if (ultimo !== undefined && agora - ultimo < RX_AUDIO_AVISO_MS) return;
+    if (ultimo !== undefined && agora - ultimo < RX_AUDIO_AVISO_MS) return janela;
     rxAudioAviso.set(rxKey, agora);
     const estado = pc.connectionState ? `, ${pc.connectionState}` : '';
     const alvo = janela.alvoMs != null ? ` (alvo ${Math.round(janela.alvoMs)} ms)` : '';
@@ -460,6 +461,7 @@
     console.warn(`[diag] audio recebido de #${peerId} ${kind} (pc ${pcNumero.get(pc)}${estado}): `
       + `${Math.round(janela.concealedPct)}% inventado (${Math.round(janela.silentPct)}% silencio), `
       + `${janela.eventos} buraco(s)${janela.rtpParado ? ', RTP parado' : ''}${buffer}`);
+    return janela;
   }
   // Saude local so pertence a PC que a produziu. Reconexao ou falta de
   // medida valida nao podem renovar a amostra anterior no view-state.
@@ -3574,7 +3576,11 @@
       // Audio desta entrada: aqui, e nao no laco de estatisticas, porque este roda para todo mundo que
       // recebe (o outro so para quem transmite ou repassa) e tambem com a PC fora de 'connected'
       // (revisao do Codex, 12/2026).
-      logAudioRecebido(key, pc, peerId, kind, rxstats.readAudioReport(report));
+      const janela = logAudioRecebido(key, pc, peerId, kind, rxstats.readAudioReport(report));
+      // O som da tela e o do tile da origem (num repasse, a entrada e do relay): o video nativo dela espera
+      // por ele (sincronia, videonativo-sala.js).
+      const { baseKind, sourceId } = parseKind(kind);
+      if (baseKind === 'screen') salaNativa.audioRecebido(String(sourceId || peerId), janela);
       const diag = conndiag.readStallSample(report, pc.connectionState);
       const history = stallDiagByInput.get(key) || [];
       history.push({ at: performance.now(), sample: diag });
