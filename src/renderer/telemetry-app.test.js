@@ -352,3 +352,37 @@ test('audio recebido: buffer do NetEq alto avisa sozinho e entra na linha', () =
   assert.equal(janela.bufferMs, null, 'sem o campo, o buffer fica de fora');
   assert.equal(janela.concealedPct, 0);
 });
+
+// Dez/2026, sincronia do video nativo: a janela do audio de cada entrada sai do logAudioRecebido (com ou sem
+// aviso) e, nas de tela, vai a sala nativa pelo tile da ORIGEM (num repasse, a entrada e do relay).
+test('audio recebido: devolve a janela medida, com ou sem aviso', () => {
+  const ctx = vm.createContext({ rxstats, Date: { now: () => 0 }, console: { warn() {} },
+    rxAudioPrev: new WeakMap(), rxAudioAviso: new Map(), pcNumero: new WeakMap(), proximoPcNumero: 1,
+    RX_AUDIO_AVISO_MS: 10000, RX_AUDIO_INVENTADO_PCT: 5, RX_AUDIO_BUFFER_ALTO_MS: 150 });
+  vm.runInContext(fn('logAudioRecebido'), ctx);
+  const audio = (total, atrasoS) => rxstats.readAudioReport([{ type: 'inbound-rtp', kind: 'audio', id: 'A',
+    packetsReceived: total, totalSamplesReceived: total, concealedSamples: 0, silentConcealedSamples: 0,
+    concealmentEvents: 0, jitterBufferDelay: atrasoS, jitterBufferEmittedCount: total }]);
+  const pc = {};
+  assert.equal(ctx.logAudioRecebido('p|screen', pc, 'p', 'screen', audio(96000, 96000 * 0.06)), null, 'so a base');
+  const j = ctx.logAudioRecebido('p|screen', pc, 'p', 'screen', audio(192000, 96000 * 0.14));
+  assert.equal(Math.round(j.bufferMs), 80);
+});
+
+test('audio recebido da tela vai a sincronia do video nativo, no tile da origem', async () => {
+  const recebidos = [];
+  const pc = { connectionState: 'connected', getStats: async () => [] };
+  const session = { mesh: { peers: new Map([['r', { inConns: { 'screen@o': pc, screen: pc, camera: pc } }]]) } };
+  const janela = { bufferMs: 80 };
+  const ctx = vm.createContext({ currentSession: session, stallTransportPending: new Set(),
+    stallTransportByInput: new Map(), stallDiagByInput: new Map(), STALL_DIAG_HISTORY: 5,
+    performance: { now: () => 0 }, rxstats: { readReceiverReport: () => ({}), readAudioReport: () => ({}) },
+    logAudioRecebido: () => janela, conndiag: { readStallSample: () => ({}) }, logRouteChange() {}, parseKind,
+    salaNativa: { audioRecebido: (tileId, j) => recebidos.push([tileId, j]) } });
+  vm.runInContext(fn('refreshStallTransport'), ctx);
+  ctx.refreshStallTransport(session, 'r', 'screen@o');
+  ctx.refreshStallTransport(session, 'r', 'screen');
+  ctx.refreshStallTransport(session, 'r', 'camera');
+  for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(recebidos, [['o', janela], ['r', janela]]);
+});

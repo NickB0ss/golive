@@ -9,7 +9,7 @@ const SPS_720 = [0x67, 0x64, 0x00, 0x1f, 0xac, 0x2b];
 const keyframe = (sps = SPS) => Uint8Array.from([0, 0, 0, 1, ...sps, 0, 0, 0, 1, 0x68, 0xee, 0, 0, 1, 0x65, 0x88]);
 const delta = () => Uint8Array.from([0, 0, 0, 1, 0x41, 0x9a]);
 
-function montar({ maxFila, desiredSize = 1 } = {}) {
+function montar({ maxFila, desiredSize = 1, relogio } = {}) {
   const decoders = [];
   class FakeDecoder {
     constructor({ output, error }) {
@@ -50,7 +50,7 @@ function montar({ maxFila, desiredSize = 1 } = {}) {
     EncodedVideoChunk: FakeChunk,
     criarGerador: () => ({ writable: { getWriter: () => escritor }, kind: 'video' }),
     aoPedirKeyframe: (m) => pedidos.push(m),
-    agora: () => (agora += 16.7),
+    agora: relogio || (() => (agora += 16.7)),
     maxFila,
   });
   return { d, decoders, escritos, escritor, pedidos };
@@ -149,6 +149,30 @@ test('saida: vai para o gerador; com o gerador atrasado o quadro e fechado', () 
   assert.equal(escritos.length, 1);
   assert.equal(fechados, 1);
   assert.deepEqual([d.contadores.decodificados, d.contadores.entregues, d.contadores.frames_descartados], [2, 1, 1]);
+});
+
+// Dez/2026, sincronia com o audio: quanto o quadro leva da chegada a pagina ate sair do decoder (o timestamp do
+// chunk e o instante da entrega), em media movel; o primeiro depois de configurar (o decoder subindo) nao conta.
+test('latenciaMs: media do tempo entre a entrega e a saida do decoder, sem o quadro do decoder subindo', () => {
+  let t = 1000;
+  const { d, decoders } = montar({ relogio: () => t });
+  const sai = (i) => decoders[0].output({ timestamp: decoders[0].chunks[i].timestamp, close() {} });
+  assert.equal(d.latenciaMs, null);
+  d.entregar({ quadro: 1, keyframe: true, dados: keyframe() });
+  t += 300; // o decoder de hardware subindo
+  sai(0);
+  assert.equal(d.latenciaMs, null);
+  d.entregar({ quadro: 2, keyframe: false, dados: delta() });
+  t += 20;
+  sai(1);
+  assert.equal(d.latenciaMs, 20);
+  d.entregar({ quadro: 3, keyframe: false, dados: delta() });
+  t += 30;
+  sai(2);
+  assert.equal(Math.round(d.latenciaMs * 10) / 10, 21, 'media movel: 20 + (30 - 20) / 10');
+  // Quadro sem timestamp (imitacao, ou saida estranha) nao entra na media.
+  decoders[0].output({ close() {} });
+  assert.equal(Math.round(d.latenciaMs * 10) / 10, 21);
 });
 
 test('fechar: solta o decoder e ignora o que chegar depois', () => {

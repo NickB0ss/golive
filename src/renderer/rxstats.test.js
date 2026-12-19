@@ -161,8 +161,8 @@ test('janela de audio: porcentagem inventada, silencio, buracos e RTP parado', (
   const antes = { rtpIds: 'A1', packetsReceived: 500, totalSamplesReceived: 480000, concealedSamples: 4800,
     silentConcealedSamples: 960, concealmentEvents: 3 };
   const bom = { ...antes, packetsReceived: 600, totalSamplesReceived: 576000 };
-  // Sem os campos do buffer (cliente antigo): bufferMs e alvoMs ficam null.
-  const semBuffer = { bufferMs: null, alvoMs: null };
+  // Sem os campos do buffer (cliente antigo): bufferMs, alvoMs e saidaMs ficam null.
+  const semBuffer = { bufferMs: null, alvoMs: null, saidaMs: null };
   assert.deepEqual(audioWindow(bom, antes), { concealedPct: 0, silentPct: 0, eventos: 0, rtpParado: false,
     ...semBuffer });
   const parado = { ...antes, totalSamplesReceived: 576000, concealedSamples: 4800 + 96000,
@@ -184,6 +184,29 @@ test('janela de audio: espera media no buffer do NetEq e o alvo dele, por amostr
   // Nada emitido na janela (RTP parado e playout parado): sem medida, nao zero.
   const parado = { ...antes, totalSamplesReceived: 576000, concealedSamples: 96000 };
   assert.equal(audioWindow(parado, antes).bufferMs, null);
+});
+
+// Dez/2026, sincronia do video nativo: o som tambem espera da saida do NetEq ate a placa de som (media-playout,
+// apontado pelo playoutId do inbound-rtp), e isso soma ao buffer no atraso do audio.
+test('janela de audio: espera media na saida (media-playout), por amostra tocada', () => {
+  const base = { type: 'inbound-rtp', kind: 'audio', id: 'A1', playoutId: 'P', packetsReceived: 500,
+    totalSamplesReceived: 480000, concealedSamples: 0, silentConcealedSamples: 0, concealmentEvents: 0 };
+  const saida = (atrasoS, tocadas) => ({ type: 'media-playout', id: 'P', kind: 'audio', totalPlayoutDelay: atrasoS,
+    totalSamplesCount: tocadas });
+  const antes = readAudioReport([base, saida(1000, 50000), { ...saida(9, 9), id: 'Q' }]);
+  assert.equal(antes.totalPlayoutDelay, 1000, 'so o media-playout do playoutId');
+  assert.equal(antes.playoutIds, 'P');
+  // 96000 amostras tocadas que esperaram 0,03 s cada na saida.
+  const agora = readAudioReport([{ ...base, packetsReceived: 600, totalSamplesReceived: 576000 },
+    saida(1000 + 2880, 146000)]);
+  assert.equal(Math.round(audioWindow(agora, antes).saidaMs), 30);
+  // Outra saida (troca de placa de som): os contadores sao outros, sem medida.
+  const outra = readAudioReport([{ ...base, playoutId: 'Q' }, { ...saida(5000, 200000), id: 'Q' }]);
+  assert.equal(audioWindow(outra, antes).saidaMs, null);
+  // Sem media-playout no relatorio (Chromium antigo): so ele fica de fora.
+  const sem = readAudioReport([{ ...base, playoutId: undefined, packetsReceived: 600 }]);
+  assert.equal(sem.totalPlayoutDelay, null);
+  assert.equal(audioWindow(sem, readAudioReport([{ ...base, playoutId: undefined }])).saidaMs, null);
 });
 
 test('janela de audio: sem anterior, outra conexao ou campo ausente nao vira diagnostico', () => {
