@@ -299,7 +299,7 @@ test('audio recebido: avisa RTP parado ou som inventado, no maximo a cada 10 s p
   const avisos = [];
   const ctx = vm.createContext({ rxstats, Date: { now: () => agora }, console: { warn: (l) => avisos.push(l) },
     rxAudioPrev: new WeakMap(), rxAudioAviso: new Map(), pcNumero: new WeakMap(), proximoPcNumero: 1,
-    RX_AUDIO_AVISO_MS: 10000, RX_AUDIO_INVENTADO_PCT: 5 });
+    RX_AUDIO_AVISO_MS: 10000, RX_AUDIO_INVENTADO_PCT: 5, RX_AUDIO_BUFFER_ALTO_MS: 150 });
   vm.runInContext(fn('logAudioRecebido'), ctx);
   const audio = (pacotes, total, inventadas, buracos = 0) => rxstats.readAudioReport([{ type: 'inbound-rtp',
     kind: 'audio', id: 'A', packetsReceived: pacotes, totalSamplesReceived: total, concealedSamples: inventadas,
@@ -321,4 +321,34 @@ test('audio recebido: avisa RTP parado ou som inventado, no maximo a cada 10 s p
   assert.equal(avisos.length, 2, '10 s depois avisa de novo');
   tick(30000, audio(10, 4800, 4800, 1), {});
   assert.equal(avisos.length, 2, 'PC nova: a primeira amostra e so a base');
+});
+
+// Dez/2026: o som atrasado em relacao a tela. O buffer do NetEq alto ja e motivo de aviso, mesmo sem som
+// inventado, e entra na linha quando a conexao informa.
+test('audio recebido: buffer do NetEq alto avisa sozinho e entra na linha', () => {
+  let agora = 0;
+  const avisos = [];
+  const ctx = vm.createContext({ rxstats, Date: { now: () => agora }, console: { warn: (l) => avisos.push(l) },
+    rxAudioPrev: new WeakMap(), rxAudioAviso: new Map(), pcNumero: new WeakMap(), proximoPcNumero: 1,
+    RX_AUDIO_AVISO_MS: 10000, RX_AUDIO_INVENTADO_PCT: 5, RX_AUDIO_BUFFER_ALTO_MS: 150 });
+  vm.runInContext(fn('logAudioRecebido'), ctx);
+  // delay e alvo acumulados em segundos por amostra emitida, como no getStats.
+  const audio = (pacotes, total, atrasoS, alvoS) => rxstats.readAudioReport([{ type: 'inbound-rtp', kind: 'audio',
+    id: 'A', packetsReceived: pacotes, totalSamplesReceived: total, concealedSamples: 0, silentConcealedSamples: 0,
+    concealmentEvents: 0, jitterBufferDelay: atrasoS, jitterBufferEmittedCount: total,
+    jitterBufferTargetDelay: alvoS }]);
+  const pc = { connectionState: 'connected' };
+  const tick = (ms, amostra) => {
+    agora = ms;
+    ctx.logAudioRecebido('p:screen', pc, 'p', 'screen', amostra);
+  };
+  tick(1000, audio(100, 96000, 96000 * 0.06, 96000 * 0.05));
+  tick(3000, audio(200, 192000, 96000 * 0.06 + 96000 * 0.08, 96000 * 0.1)); // 80 ms: normal
+  assert.deepEqual(avisos, []);
+  tick(5000, audio(300, 288000, 96000 * 0.14 + 96000 * 0.25, 96000 * 0.1 + 96000 * 0.2)); // 250 ms
+  assert.deepEqual(avisos, ['[diag] audio recebido de #p screen (pc 1, connected): 0% inventado (0% silencio), '
+    + '0 buraco(s), buffer 250 ms (alvo 200 ms)']);
+  const janela = rxstats.audioWindow(audio(1, 10, 1, 1), { ...audio(1, 10, 1, 1), jitterBufferDelay: null });
+  assert.equal(janela.bufferMs, null, 'sem o campo, o buffer fica de fora');
+  assert.equal(janela.concealedPct, 0);
 });

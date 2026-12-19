@@ -161,10 +161,29 @@ test('janela de audio: porcentagem inventada, silencio, buracos e RTP parado', (
   const antes = { rtpIds: 'A1', packetsReceived: 500, totalSamplesReceived: 480000, concealedSamples: 4800,
     silentConcealedSamples: 960, concealmentEvents: 3 };
   const bom = { ...antes, packetsReceived: 600, totalSamplesReceived: 576000 };
-  assert.deepEqual(audioWindow(bom, antes), { concealedPct: 0, silentPct: 0, eventos: 0, rtpParado: false });
+  // Sem os campos do buffer (cliente antigo): bufferMs e alvoMs ficam null.
+  const semBuffer = { bufferMs: null, alvoMs: null };
+  assert.deepEqual(audioWindow(bom, antes), { concealedPct: 0, silentPct: 0, eventos: 0, rtpParado: false,
+    ...semBuffer });
   const parado = { ...antes, totalSamplesReceived: 576000, concealedSamples: 4800 + 96000,
     silentConcealedSamples: 960 + 48000, concealmentEvents: 4 };
-  assert.deepEqual(audioWindow(parado, antes), { concealedPct: 100, silentPct: 50, eventos: 1, rtpParado: true });
+  assert.deepEqual(audioWindow(parado, antes), { concealedPct: 100, silentPct: 50, eventos: 1, rtpParado: true,
+    ...semBuffer });
+});
+
+test('janela de audio: espera media no buffer do NetEq e o alvo dele, por amostra emitida', () => {
+  const antes = { rtpIds: 'A1', packetsReceived: 500, totalSamplesReceived: 480000, concealedSamples: 0,
+    silentConcealedSamples: 0, concealmentEvents: 0, jitterBufferDelay: 20000, jitterBufferEmittedCount: 400000,
+    jitterBufferTargetDelay: 18000 };
+  // 96000 amostras emitidas que esperaram 0,12 s cada (alvo 0,1 s).
+  const agora = { ...antes, packetsReceived: 600, totalSamplesReceived: 576000, jitterBufferDelay: 20000 + 11520,
+    jitterBufferEmittedCount: 496000, jitterBufferTargetDelay: 18000 + 9600 };
+  const j = audioWindow(agora, antes);
+  assert.equal(Math.round(j.bufferMs), 120);
+  assert.equal(Math.round(j.alvoMs), 100);
+  // Nada emitido na janela (RTP parado e playout parado): sem medida, nao zero.
+  const parado = { ...antes, totalSamplesReceived: 576000, concealedSamples: 96000 };
+  assert.equal(audioWindow(parado, antes).bufferMs, null);
 });
 
 test('janela de audio: sem anterior, outra conexao ou campo ausente nao vira diagnostico', () => {

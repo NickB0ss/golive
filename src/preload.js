@@ -163,7 +163,8 @@ contextBridge.exposeInMainWorld('golive', {
     return () => ipcRenderer.removeListener('audio:ended', listener);
   },
 
-  /** PCM float32 entrelacado de uma captura ativa:
+  /** PCM float32 entrelacado de uma captura ativa pelo caminho antigo, no main (a do servico de audio manda
+   * o PCM pela porta 'golive:audio-porta', direto a worklet):
    * (captureId, samples: Float32Array, channels: number, sampleRate: number) => void. */
   onAudioChunk: (callback) =>
     ipcRenderer.on('audio:chunk', (_event, captureId, samples, channels, sampleRate) =>
@@ -241,6 +242,7 @@ contextBridge.exposeInMainWorld('golive', {
     resposta: (r) => ipcRenderer.invoke('nativo:resposta', r),
     fimEnvio: (sessao, motivo) => ipcRenderer.invoke('nativo:fim-envio', { sessao, motivo }),
     pararEnvio: () => ipcRenderer.invoke('nativo:parar-envio'),
+    esquecerPeers: () => ipcRenderer.invoke('nativo:esquecer-peers'),
     pausar: (pausado) => ipcRenderer.invoke('nativo:pausar', pausado),
     aceitarOferta: (o) => ipcRenderer.invoke('nativo:aceitar-oferta', o),
     fimRecepcao: (sessao, motivo) => ipcRenderer.invoke('nativo:fim-recepcao', { sessao, motivo }),
@@ -252,4 +254,10 @@ contextBridge.exposeInMainWorld('golive', {
 // por postMessage, que transfere a porta junto.
 ipcRenderer.on('nativo:porta', (evento) => {
   window.postMessage('golive:nativo-porta', '*', evento.ports);
+});
+
+// A MessagePort de uma captura de som no servico de audio (src/main/audioservico.js), pelo mesmo caminho: a
+// pagina a entrega a AudioWorklet da captura, e o PCM deixa de passar por esta thread.
+ipcRenderer.on('audio:porta', (evento, dados) => {
+  window.postMessage({ tipo: 'golive:audio-porta', captureId: dados && dados.captureId }, '*', evento.ports);
 });

@@ -99,7 +99,7 @@ function nativeSetup() {
   });
   f.ctx.window.GoLive = { pcmPlanar };
   Object.assign(f.ctx, { PCM_DROP_LOG_MS: 10000, pcmNodesByCapture: new Map(), pcmPoolsByCapture: new Map(),
-    pcmAvisoFinal: new Map(),
+    pcmAvisoFinal: new Map(), pcmPortasPendentes: new Map(), PCM_PORTAS_PENDENTES_MAX: 8,
     AudioWorkletNode: class {
       constructor() { this.port = { onmessage: null, close() {} }; }
       connect() {}
@@ -107,6 +107,7 @@ function nativeSetup() {
     },
   });
   vm.runInContext(functionSource('startNativeProcessAudioNode'), f.ctx);
+  vm.runInContext(functionSource('receberPortaAudio'), f.ctx);
   return { ...f, fail: (id) => [...listeners].forEach((callback) => callback(id, 'HRESULT')) };
 }
 
@@ -502,4 +503,102 @@ test('aviso calado e o do mesmo problema: causas diferentes avisam, a mesma caus
   assert.equal(f.ctx.showShareAudioState(semProcesso, 'unavailable:base-refused'), 'unavailable:base-refused');
   assert.equal(f.toasts.length, 2, 'a mesma causa nao repete');
   assert.equal(f.ctx.showShareAudioState({ status: 'active', issues: [] }, visto), null);
+});
+
+// Servico de audio (dez/2026): o PCM vem por uma MessagePort direto a worklet. A porta chega por um caminho
+// e a resposta do startCapture por outro, em qualquer ordem; nos dois casos ela vai a worklet do node certo.
+test('porta do servico de audio vai a worklet do node, chegue antes ou depois dele', async () => {
+  const f = nativeSetup();
+  const nodes = [];
+  Object.assign(f.ctx, {
+    AudioWorkletNode: class {
+      constructor(_ctx, _nome, op) {
+        this.op = op;
+        this.enviados = [];
+        this.port = { onmessage: null, close() {}, postMessage: (m, t) => this.enviados.push([m, t]) };
+        nodes.push(this);
+      }
+      connect() {}
+      disconnect() {}
+    },
+  });
+  f.ctx.window.golive.startProcessAudioCapture = async (pid) => ({ ok: true, captureId: pid, servico: true });
+  const porta = (nome) => ({ nome, fechada: false, close() { this.fechada = true; } });
+  const antes = porta('antes');
+  f.ctx.receberPortaAudio(12, antes); // chegou antes do node da captura 12
+  await f.ctx.startShare('window:1', true, false);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].op.processorOptions.servico, true, 'o ring do servico tem o alvo menor');
+  // Objetos do contexto do vm: compara campo a campo (deepStrictEqual olha o prototipo).
+  const entregue = (i) => {
+    const [m, t] = nodes[0].enviados[i];
+    return [m.tipo, m.porta, t.length, t[0]];
+  };
+  assert.equal(nodes[0].enviados.length, 1);
+  assert.deepEqual(entregue(0), ['porta', antes, 1, antes]);
+  assert.equal(f.ctx.pcmPortasPendentes.size, 0);
+  // O servico caiu e religou a captura: a porta nova vai direto ao node.
+  const depois = porta('depois');
+  f.ctx.receberPortaAudio(12, depois);
+  assert.deepEqual(entregue(1), ['porta', depois, 1, depois]);
+  // Porta de captura sem node: fica no maximo PCM_PORTAS_PENDENTES_MAX; a mais velha fecha.
+  const orfas = Array.from({ length: 9 }, (_v, i) => porta(`orfa${i}`));
+  orfas.forEach((p, i) => f.ctx.receberPortaAudio(100 + i, p));
+  assert.equal(f.ctx.pcmPortasPendentes.size, 8);
+  assert.equal(orfas[0].fechada, true);
+  // A captura que para fecha a porta pendente dela.
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+  assert.equal(f.ctx.pcmNodesByCapture.size, 0);
+});
+
+// Resumo do fim da captura (dez/2026): o relatorio de rotina nao vira aviso, mas guarda o atraso medio.
+test('relatorio de rotina da worklet nao avisa; a parada resume a captura com o atraso medio', async () => {
+  const f = nativeSetup();
+  const nodes = [];
+  const avisos = [];
+  const infos = [];
+  Object.assign(f.ctx, {
+    AudioWorkletNode: class {
+      constructor() { this.port = { onmessage: null, close() {} }; nodes.push(this); }
+      connect() {}
+      disconnect() {}
+    },
+    console: { ...console, warn: (l) => avisos.push(String(l)), info: (l) => infos.push(String(l)) },
+  });
+  f.ctx.window.golive.startProcessAudioCapture = async (pid) => ({ ok: true, captureId: pid, servico: true });
+  await f.ctx.startShare('window:1', true, false);
+  nodes[0].port.onmessage({ data: { droppedFrames: 0, underruns: 0, underrunFrames: 0, pausas: 0,
+    backlogFrames: 1900, aceleradoFrames: 3, esticadoFrames: 0, quanta: 37500, backlogMedioFrames: 1968,
+    backlogMaxFrames: 2400, alvoFrames: 2400, rotina: true } });
+  assert.deepEqual(avisos.filter((l) => l.startsWith('[diag] audio nativo')), [], 'rotina nao e aviso');
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+  const resumo = infos.filter((l) => l.startsWith('[diag] audio nativo: fim'));
+  assert.deepEqual(resumo, ['[diag] audio nativo: fim da captura 12 (servico), 100 s, atraso medio 41ms '
+    + '(max 50ms), 0 cortes, 0 faltas (0ms), 0 pausas, alvo 50ms']);
+});
+
+// O servico que nao volta deixa a captura seguir no main (main.js), no mesmo no: a worklet diz por onde o PCM
+// chega agora, e as linhas mostram isso em vez do caminho da partida.
+test('captura do servico que seguiu no main: aviso e resumo dizem main', async () => {
+  const f = nativeSetup();
+  const nodes = [];
+  const avisos = [];
+  const infos = [];
+  Object.assign(f.ctx, {
+    AudioWorkletNode: class {
+      constructor() { this.port = { onmessage: null, close() {} }; nodes.push(this); }
+      connect() {}
+      disconnect() {}
+    },
+    console: { ...console, warn: (l) => avisos.push(String(l)), info: (l) => infos.push(String(l)) },
+  });
+  f.ctx.window.golive.startProcessAudioCapture = async (pid) => ({ ok: true, captureId: pid, servico: true });
+  await f.ctx.startShare('window:1', true, false);
+  nodes[0].port.onmessage({ data: { droppedFrames: 240, underruns: 0, underrunFrames: 0, pausas: 0,
+    backlogFrames: 3840, aceleradoFrames: 0, esticadoFrames: 0, quanta: 3750, backlogMedioFrames: 3840,
+    backlogMaxFrames: 5760, alvoFrames: 3840, via: 'main', rotina: false } });
+  assert.match(avisos.find((l) => l.startsWith('[diag] audio nativo')), /\(captura 12, main\)$/);
+  f.ctx.stopNativeAudioFns.forEach((stop) => stop());
+  const resumo = infos.find((l) => l.startsWith('[diag] audio nativo: fim'));
+  assert.match(resumo, /^\[diag\] audio nativo: fim da captura 12 \(main\)/);
 });

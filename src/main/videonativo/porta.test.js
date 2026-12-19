@@ -127,6 +127,22 @@ test('TCHAU do emissor encerra a sessao com o motivo em texto', async () => {
   }
 });
 
+test('nada chegando: espera o exe de quem transmite subir (10 s) antes de dar silencio', async () => {
+  let agora = 0;
+  const { porta, em, fins } = await montar({ agora: () => agora });
+  try {
+    agora = C.SILENCIO_MAX_MS;
+    porta.tick();
+    assert.deepEqual(fins, [], 'nenhum pacote ainda: o exe pode estar subindo');
+    agora = C.PRIMEIRO_QUADRO_MAX_MS;
+    porta.tick();
+    assert.deepEqual(fins, [{ sessao: SESSAO, motivo: 'silencio' }]);
+  } finally {
+    porta.fechar();
+    em.fechar();
+  }
+});
+
 test('silencio de 5 s: TCHAU motivo 5 de volta e fim "silencio"', async () => {
   let agora = 0;
   const { porta, numero, em, fins } = await montar({ agora: () => agora });
@@ -151,16 +167,16 @@ async function olaEsperado(em, numero, estado = 0) {
   for (let i = 0; i < 100 && em.voltas.filter((p) => p.tipo === TIPO.OLA).length === antes; i++) await pausa(2);
 }
 
-test('P2.7: OLA chegando mas nenhum quadro em 5 s: TCHAU motivo 2 e fim "falha"', async () => {
+test('P2.7: OLA chegando mas nenhum quadro em 10 s (o exe sobe com a sessao): TCHAU motivo 2 e "falha"', async () => {
   let agora = 0;
   const { porta, numero, em, fins } = await montar({ agora: () => agora });
   try {
-    for (agora = 0; agora < C.SILENCIO_MAX_MS; agora += 1000) {
+    for (agora = 0; agora < C.PRIMEIRO_QUADRO_MAX_MS; agora += 1000) {
       await olaEsperado(em, numero);
       porta.tick();
     }
     assert.deepEqual(fins, []);
-    agora = C.SILENCIO_MAX_MS;
+    agora = C.PRIMEIRO_QUADRO_MAX_MS;
     await olaEsperado(em, numero);
     porta.tick();
     assert.deepEqual(fins, [{ sessao: SESSAO, motivo: 'falha' }]);
@@ -172,7 +188,7 @@ test('P2.7: OLA chegando mas nenhum quadro em 5 s: TCHAU motivo 2 e fim "falha"'
   }
 });
 
-test('P2.7: pausa nao conta para os 5 s sem quadro; conta de novo a partir da volta', async () => {
+test('P2.7: pausa nao conta para os 10 s sem quadro; conta de novo a partir da volta', async () => {
   let agora = 0;
   const { porta, numero, em, fins } = await montar({ agora: () => agora });
   try {
@@ -182,12 +198,12 @@ test('P2.7: pausa nao conta para os 5 s sem quadro; conta de novo a partir da vo
     }
     assert.deepEqual(fins, []);
     // A conta recomeca do ultimo tick em pausa (12000; o tick de verdade roda a cada 5 ms).
-    for (agora = 13000; agora < 12000 + C.SILENCIO_MAX_MS; agora += 1000) {
+    for (agora = 13000; agora < 12000 + C.PRIMEIRO_QUADRO_MAX_MS; agora += 1000) {
       await olaEsperado(em, numero, 0);
       porta.tick();
     }
     assert.deepEqual(fins, []);
-    agora = 12000 + C.SILENCIO_MAX_MS;
+    agora = 12000 + C.PRIMEIRO_QUADRO_MAX_MS;
     await olaEsperado(em, numero, 0);
     porta.tick();
     assert.deepEqual(fins, [{ sessao: SESSAO, motivo: 'falha' }]);

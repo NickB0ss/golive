@@ -5,11 +5,12 @@
  * Canais (preload.js expoe em `window.golive.nativo`):
  *   nativo:habilitado          -> o exe existe e GOLIVE_VIDEO_NATIVO nao e '0' (ligado por padrao desde
  *                                  a 0.30.2; a opcao das Configuracoes fica no renderer)
- *   nativo:iniciar-envio       -> sobe o exe na fonte que esta sendo transmitida
+ *   nativo:iniciar-envio       -> prepara o envio na fonte transmitida (o exe sobe com a 1a sessao aceita)
  *   nativo:nova-sessao         -> sessao + chave para a nativo-oferta a um espectador
  *   nativo:resposta            -> a nativo-resposta que chegou
  *   nativo:fim-envio           -> nativo-fim de um espectador (ou ele saiu)
  *   nativo:parar-envio / nativo:pausar
+ *   nativo:esquecer-peers      -> a sala foi desmontada: a taxa e a espera guardadas por espectador acabam
  *   nativo:aceitar-oferta      -> lado de quem assiste: porta UDP, firewall, sessao
  *   nativo:fim-recepcao
  *   'nativo:evento' (main -> renderer): fins decididos aqui (exe, silencio, TCHAU) e queda do exe
@@ -58,10 +59,12 @@ function listarMonitoresCom(exePath, spawn = childProcess.spawn) {
 /**
  * @param {{ipcMain:object, MessageChannelMain:Function, screen:object, getWin:() => object|null,
  *   sourceDisplays:() => Map<string,string>, log:(l:string) => void,
- *   ensureFirewallRule:(porta:any, op:object) => Promise<any>, raizApp:string, env?:object}} op
+ *   ensureFirewallRule:(porta:any, op:object) => Promise<any>, raizApp:string, env?:object,
+ *   prioridadeGpu?:() => string}} op prioridadeGpu: o modo da opcao "Prioridade de GPU" na hora em que o
+ *   exe sobe ('off', 'high', 'realtime')
  */
 function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sourceDisplays, log, ensureFirewallRule,
-  raizApp, env = process.env }) {
+  raizApp, env = process.env, prioridadeGpu = () => 'off' }) {
   const exePath = caminhoDoExe(raizApp);
   const habilitado = () => nativoHabilitado(env, exePath);
   let canal = null; // {porta (port1), dono (webContents)}
@@ -101,6 +104,7 @@ function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sou
       return display ? screen.dipToScreenRect(null, display.bounds) : null;
     },
     listarMonitores: () => listarMonitoresCom(exePath),
+    prioridadeGpu,
     aoEvento: (e) => enviarAoRenderer('nativo:evento', e),
     entregarQuadro: (q) => {
       if (canal) canal.porta.postMessage(q);
@@ -110,12 +114,20 @@ function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sou
 
   ipcMain.handle('nativo:habilitado', () => habilitado());
   ipcMain.handle('nativo:iniciar-envio', (_e, op = {}) => {
-    if (!habilitado()) return { ok: false, erro: 'desligado' };
-    if (typeof op.sourceId !== 'string') return { ok: false, erro: 'origem' };
+    // Recusar aqui tambem e trocar: a pagina ja soltou as sessoes da fonte anterior, e ela nao pode seguir
+    // armada sem ninguem para para-la (rodada 4 do Codex, 18/12/2026).
+    if (!habilitado()) {
+      void gerente.pararEnvio();
+      return { ok: false, erro: 'desligado' };
+    }
+    if (typeof op.sourceId !== 'string') {
+      void gerente.pararEnvio();
+      return { ok: false, erro: 'origem' };
+    }
     const fps = inteiro(op.fps, 1, 240) ? op.fps : 60;
     const kbps = inteiro(op.kbps, 100, 200000) ? op.kbps : 6000;
     const altura = inteiro(op.altura, 0, 4320) ? op.altura : 0;
-    return gerente.iniciarEnvio({ sourceId: op.sourceId, fps, kbps, altura });
+    return gerente.iniciarEnvio({ sourceId: op.sourceId, fps, kbps, altura, pausado: op.pausado === true });
   });
   ipcMain.handle('nativo:nova-sessao', (_e, peerId) => (typeof peerId === 'string' ? gerente.novaSessaoEnvio(peerId) : null));
   ipcMain.handle('nativo:resposta', (_e, r = {}) => {
@@ -127,6 +139,7 @@ function registrarVideoNativo({ ipcMain, MessageChannelMain, screen, getWin, sou
   ipcMain.handle('nativo:fim-envio', (_e, { sessao, motivo } = {}) => (sessaoValida(sessao)
     ? gerente.fimEnvio(sessao, typeof motivo === 'string' ? motivo : 'fim') : false));
   ipcMain.handle('nativo:parar-envio', () => gerente.pararEnvio());
+  ipcMain.handle('nativo:esquecer-peers', () => gerente.esquecerPeers());
   ipcMain.handle('nativo:pausar', (_e, pausado) => gerente.pausarEnvio(Boolean(pausado)));
   ipcMain.handle('nativo:aceitar-oferta', async (_e, o = {}) => {
     if (!sessaoValida(o.sessao) || typeof o.chave !== 'string' || !inteiro(o.fecN, 0, 32)

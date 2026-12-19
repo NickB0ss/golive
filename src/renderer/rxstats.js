@@ -109,15 +109,19 @@
     const rtp = stats.filter((s) => s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'audio');
     const sample = { rtpIds: rtp.map((s) => s.id || s.ssrc || '').sort().join('|') };
     for (const field of ['packetsReceived', 'packetsLost', 'bytesReceived', 'totalSamplesReceived',
-      'concealedSamples', 'silentConcealedSamples', 'concealmentEvents']) {
+      'concealedSamples', 'silentConcealedSamples', 'concealmentEvents',
+      'jitterBufferDelay', 'jitterBufferEmittedCount', 'jitterBufferTargetDelay']) {
       sample[field] = tx.aggregate(rtp, field);
     }
     return sample;
   }
 
   /** Janela entre duas amostras de audio da MESMA entrada: % das amostras tocadas que foram inventadas,
-   * quanto disso foi silencio, buracos novos e se o RTP parou. null sem amostra anterior, com troca de
-   * RTP (conexao nova) ou sem os campos -- ausencia nao e diagnostico. */
+   * quanto disso foi silencio, buracos novos, se o RTP parou e quanto o som esperou no buffer do NetEq
+   * (bufferMs, e o alvo dele em alvoMs; dez/2026). Sao numeros so do audio: quanto o som espera aqui, nao
+   * quanto ele esta atras da tela, que depende tambem do caminho do video (o nativo nao passa pelo NetEq).
+   * null sem amostra anterior, com troca de RTP (conexao nova) ou sem os campos -- ausencia nao e
+   * diagnostico; sem os campos do buffer, so eles ficam null. */
   function audioWindow(cur, prev) {
     if (!cur || !prev || !cur.rtpIds || cur.rtpIds !== prev.rtpIds) return null;
     const total = tx.delta(cur, prev, 'totalSamplesReceived');
@@ -125,11 +129,18 @@
     if (total == null || inventadas == null) return null;
     const silencio = tx.delta(cur, prev, 'silentConcealedSamples') ?? 0;
     const pct = (n) => (total > 0 ? (100 * n) / total : (n > 0 ? 100 : 0));
+    const emitidas = tx.delta(cur, prev, 'jitterBufferEmittedCount');
+    const porAmostra = (campo) => {
+      const soma = tx.delta(cur, prev, campo);
+      return soma != null && emitidas > 0 ? (soma * 1000) / emitidas : null;
+    };
     return {
       concealedPct: pct(inventadas),
       silentPct: pct(silencio),
       eventos: tx.delta(cur, prev, 'concealmentEvents') ?? 0,
       rtpParado: tx.delta(cur, prev, 'packetsReceived') === 0,
+      bufferMs: porAmostra('jitterBufferDelay'),
+      alvoMs: porAmostra('jitterBufferTargetDelay'),
     };
   }
 

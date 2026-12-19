@@ -4,7 +4,11 @@ const assert = require('node:assert/strict');
 const { criarSalaNativa } = require('./videonativo-sala');
 
 /** Sala com tudo de mentira. `habilitado`: envio nativo ligado; `podeReceber`: navegador com decoder. */
-function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, agora } = {}) {
+function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, agora, segurar = false,
+  segurarSessao = false, segurarAceite = false, relogioFila, falharSinais = 0 } = {}) {
+  const partidas = []; // com `segurar`, cada iniciarEnvio do main espera o teste resolver (partidas[i](r))
+  const sessoes = []; // com `segurarSessao`, cada novaSessao espera: sessoes[i]() a solta com a sessao dela
+  const aceites = []; // com `segurarAceite`, cada aceitarOferta espera aceites[i](r)
   const sinais = [];
   const chamadas = [];
   const tiles = new Map();
@@ -13,24 +17,46 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, 
   const coberturas = [];
   const avisos = [];
   const logs = [];
+  const timers = []; // esperar/cancelar de mentira: so disparam quando o teste manda (dispararTimers)
+  // A fila da sinalizacao le um relogio que anda 1 s a cada leitura: ela nao segura nada, salvo nos testes
+  // dela, que passam o proprio (relogioFila).
+  let relogio = 0;
+  let falhas = falharSinais; // as primeiras `falharSinais` mensagens lancam (o socket fechado)
   let n = 100;
   const api = {
     habilitado: async () => habilitado,
-    iniciarEnvio: async (op) => { chamadas.push(['iniciarEnvio', op]); return { ok: true }; },
-    novaSessao: async (peerId) => { n += 1; chamadas.push(['novaSessao', peerId]); return { sessao: n, chave: 'K', fecN: 10, protocolo: 1 }; },
+    iniciarEnvio: async (op) => {
+      chamadas.push(['iniciarEnvio', op]);
+      return segurar ? new Promise((r) => partidas.push(r)) : { ok: true };
+    },
+    esquecerPeers: async () => { chamadas.push(['esquecerPeers']); },
+    novaSessao: async (peerId) => {
+      n += 1;
+      chamadas.push(['novaSessao', peerId]);
+      const o = { sessao: n, chave: 'K', fecN: 10, protocolo: 1 };
+      return segurarSessao ? new Promise((r) => sessoes.push(() => r(o))) : o;
+    },
     resposta: async (r) => { chamadas.push(['resposta', r]); return true; },
     fimEnvio: async (sessao, motivo) => { chamadas.push(['fimEnvio', sessao, motivo]); return true; },
     pararEnvio: async () => { chamadas.push(['pararEnvio']); },
     pausar: async (p) => { chamadas.push(['pausar', p]); },
     aceitarOferta: async (o) => {
       chamadas.push(['aceitarOferta', o]);
+      if (segurarAceite) return new Promise((r) => aceites.push(r));
       return aceita ? { aceita: true, porta: 9020 } : { aceita: false, motivo: 'desligado' };
     },
     fimRecepcao: async (sessao, motivo) => { chamadas.push(['fimRecepcao', sessao, motivo]); return true; },
   };
   const sala = criarSalaNativa({
     api,
-    enviarSinal: (m) => sinais.push(m),
+    enviarSinal: (m) => {
+      if (falhas > 0) {
+        falhas -= 1;
+        throw new Error('socket fechado');
+      }
+      sinais.push(m);
+    },
+    relogioFila: relogioFila || (() => (relogio += 1000)),
     meuId: () => '1',
     tileIdFor: (peerId, kind) => (kind === 'screen' ? peerId : `cam-${peerId}`),
     streamWebrtc: (tileId) => webrtc.get(tileId) || null,
@@ -47,12 +73,36 @@ function montar({ habilitado = true, podeReceber = true, aceita = true, ligado, 
     aoCobertura: (peerId, cobre) => coberturas.push([peerId, cobre]),
     avisarNoTile: (tileId, motivo) => avisos.push([tileId, motivo]),
     log: (l) => logs.push(l),
+    esperar: (fn, ms) => {
+      const t = { fn, ms, vivo: true };
+      timers.push(t);
+      return t;
+    },
+    cancelar: (t) => { if (t) t.vivo = false; },
     ...(agora ? { agora } : {}),
-    ...(ligado === undefined ? {} : { ligado: () => ligado }),
+    ...(ligado === undefined ? {} : { ligado: typeof ligado === 'function' ? ligado : () => ligado }),
   });
   const streamFalso = (nome) => ({ nome, getAudioTracks: () => [{ kind: 'audio', de: nome }] });
-  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas, avisos, logs };
+  /** Dispara os timers vivos de agora (os que eles armarem ficam para a proxima chamada). */
+  const dispararTimers = () => {
+    for (const t of timers.splice(0)) if (t.vivo) t.fn();
+  };
+  return { sala, sinais, chamadas, tiles, webrtc, decs, streamFalso, coberturas, avisos, logs, partidas, sessoes,
+    aceites, timers, dispararTimers };
 }
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+/** A vez da fila da sinalizacao (o timer dela e o unico de ate 200 ms): anda o relogio dela e dispara. */
+function proximaVez(timers, andar) {
+  const vez = timers.find((x) => x.vivo && x.ms <= 200);
+  if (!vez) return false;
+  andar(vez.ms);
+  vez.vivo = false;
+  vez.fn();
+  return true;
+}
+const nomes = (chamadas) => chamadas.map((c) => c[0]);
 
 test('envio desligado: nada sobe e ninguem recebe oferta', async () => {
   const { sala, sinais, chamadas } = montar({ habilitado: false });
@@ -72,7 +122,8 @@ test('opcao desligada nas Configuracoes: nao transmite e recusa ofertas com "des
 test('envio: sobe o exe e oferece a cada espectador, inclusive quem chega depois, uma vez cada', async () => {
   const { sala, sinais, chamadas } = montar();
   assert.equal(await sala.iniciarEnvio({ sourceId: 'screen:0:0', fps: 60, kbps: 12000, altura: 1080, peers: ['2', '3'] }), true);
-  assert.deepEqual(chamadas[0], ['iniciarEnvio', { sourceId: 'screen:0:0', fps: 60, kbps: 12000, altura: 1080 }]);
+  assert.deepEqual(chamadas[0], ['iniciarEnvio', { sourceId: 'screen:0:0', fps: 60, kbps: 12000, altura: 1080,
+    pausado: false }]);
   await sala.ofertar('4');
   await sala.ofertar('2'); // ja tem sessao
   assert.deepEqual(sinais.map((s) => [s.type, s.to, s.sessao]), [
@@ -105,6 +156,94 @@ test('parar o envio avisa cada espectador e para o exe; pausa so com envio ligad
   assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '2', sessao: 101, motivo: 'fim' });
   assert.deepEqual(chamadas.at(-1), ['pararEnvio']);
   assert.equal(sala.enviando, false);
+});
+
+// Revisao do Codex (18/12/2026): a partida leva centenas de ms no main (lista de monitores). Parar ou trocar
+// nesse meio tempo nao chegava ao main e, quando a partida voltava, a fonte parada ligava e ia aos espectadores.
+test('parar com a partida ainda no main: o main fica sabendo e a fonte parada nao liga nem e oferecida', async () => {
+  const { sala, sinais, chamadas, partidas } = montar({ segurar: true });
+  const p = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  assert.equal(sala.enviando, true, 'subindo conta como enviando (a troca de fonte para os dois)');
+  await sala.pararEnvio();
+  assert.deepEqual(nomes(chamadas), ['iniciarEnvio', 'pararEnvio']);
+  partidas[0]({ ok: true }); // o main armou antes de ler o parar (o parar dele desarma em seguida)
+  assert.equal(await p, false);
+  assert.equal(sala.enviando, false);
+  assert.deepEqual(sinais, []);
+  assert.deepEqual(nomes(chamadas), ['iniciarEnvio', 'pararEnvio']);
+});
+
+test('troca de fonte com a partida anterior ainda no main: so a fonte nova liga e oferta', async () => {
+  const { sala, sinais, chamadas, partidas } = montar({ segurar: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  await sala.pararEnvio();
+  const b = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['2'] });
+  await tick();
+  partidas[1]({ ok: true });
+  assert.equal(await b, true);
+  partidas[0]({ ok: true });
+  assert.equal(await a, false);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'novaSessao'), [['novaSessao', '2']]);
+  assert.equal(sinais.filter((m) => m.type === 'nativo-oferta').length, 1);
+  assert.equal(sala.enviando, true);
+});
+
+test('troca de fonte com o envio no ar: a fonte velha acaba ja, e um Parar no meio da troca vence a nova', async () => {
+  const { sala, sinais, chamadas, partidas, coberturas } = montar({ segurar: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  partidas[0]({ ok: true });
+  assert.equal(await a, true);
+  sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '2' });
+  const b = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['2'] }); // a troca, direto
+  assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '2', sessao: 101, motivo: 'fim' });
+  assert.deepEqual(coberturas.at(-1), ['2', false], 'o WebRTC volta enquanto a fonte nova sobe');
+  assert.equal(sala.enviando, true);
+  await tick();
+  await sala.pararEnvio(); // Parar com a troca ainda no main
+  partidas[1]({ ok: true });
+  assert.equal(await b, false);
+  assert.equal(sala.enviando, false);
+  assert.equal(sinais.filter((m) => m.type === 'nativo-oferta').length, 1, 'so a oferta da fonte velha');
+  assert.deepEqual(nomes(chamadas).slice(-2), ['iniciarEnvio', 'pararEnvio']);
+});
+
+test('pausa pedida enquanto o envio subia vale quando ele sobe; troca de fonte em pausa ja parte pausada', async () => {
+  const { sala, chamadas, partidas } = montar({ segurar: true });
+  const p = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  await tick();
+  sala.pausar(true);
+  assert.equal(nomes(chamadas).includes('pausar'), false, 'nada no ar ainda');
+  partidas[0]({ ok: true });
+  assert.equal(await p, true);
+  assert.deepEqual(chamadas.at(-1), ['pausar', true]);
+  await sala.pararEnvio();
+  const q = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: [], pausado: true });
+  await tick();
+  assert.equal(chamadas.at(-1)[0], 'iniciarEnvio');
+  assert.equal(chamadas.at(-1)[1].pausado, true);
+  partidas[1]({ ok: true });
+  assert.equal(await q, true);
+  assert.equal(chamadas.at(-1)[0], 'iniciarEnvio', 'ja partiu pausado: sem outro pausar');
+});
+
+test('espectador que chega enquanto o envio sobe recebe a oferta quando ele sobe', async () => {
+  const { sala, chamadas, partidas } = montar({ segurar: true });
+  const p = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  await sala.ofertar('3');
+  assert.equal(nomes(chamadas).includes('novaSessao'), false);
+  partidas[0]({ ok: true });
+  assert.equal(await p, true);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'novaSessao'), [['novaSessao', '2'], ['novaSessao', '3']]);
+});
+
+test('sala desmontada: o main esquece a taxa e a espera guardadas por espectador', () => {
+  const { sala, chamadas } = montar();
+  sala.encerrarRecepcoes();
+  assert.deepEqual(chamadas, [['esquecerPeers']]);
 });
 
 test('eventos do main: fim de sessao vira nativo-fim; exe caiu avisa todos com "falha"', async () => {
@@ -333,4 +472,600 @@ test('cobertura de relay: o nativo so dispensa o WebRTC se os filhos dele tambem
   assert.equal(sala.dispensaWebrtc('2', ['3', '4']), false, 'um filho sem nativo');
   assert.equal(sala.dispensaWebrtc('4'), false, 'sem nativo');
   assert.equal(sala.dispensaWebrtc(2, [3]), true, 'id numerico vale como texto');
+});
+
+// ---------- Rodada 3 do Codex (18/12/2026) ----------
+
+test('troca de fonte com o nativo desligado no meio: o main para a fonte velha, e o Parar depois nao repete',
+  async () => {
+    let ligado = true;
+    const { sala, sinais, chamadas } = montar({ ligado: () => ligado });
+    await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+    ligado = false; // Configuracoes: video nativo desligado com a transmissao no ar
+    assert.equal(await sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['2'] }), false);
+    assert.deepEqual(sinais.at(-1), { type: 'nativo-fim', to: '2', sessao: 101, motivo: 'fim' });
+    assert.deepEqual(nomes(chamadas).slice(-1), ['pararEnvio'], 'sem isto o exe da fonte velha ficava armado');
+    assert.equal(sala.enviando, false);
+    await sala.pararEnvio();
+    assert.equal(nomes(chamadas).filter((c) => c === 'pararEnvio').length, 1);
+  });
+
+test('oferta que volta do main depois de uma troca nao sai, e a fila da partida nova continua dela', async () => {
+  const { sala, sinais, partidas, sessoes } = montar({ segurar: true, segurarSessao: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  partidas[0]({ ok: true });
+  await tick(); // A no ar; a sessao do 2 ainda no main
+  const b = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['2'] }); // troca
+  await tick();
+  await sala.ofertar('3'); // chega com B subindo: entra na fila de B
+  sessoes[0](); // a resposta da sessao de A, que o main ja apagou na troca
+  assert.equal(await a, true);
+  partidas[1]({ ok: true });
+  // B oferta um espectador por vez: cada sessao sai do main antes de a proxima ser pedida.
+  for (const i of [1, 2]) {
+    for (let espera = 0; sessoes.length <= i && espera < 50; espera += 1) await tick();
+    assert.ok(sessoes[i], `B pediu a sessao ${i + 1}`);
+    sessoes[i]();
+  }
+  assert.equal(await b, true);
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => [m.to, m.sessao]),
+    [['2', 102], ['3', 103]], 'nem a sessao morta de A, nem o 3 esquecido');
+});
+
+test('sessao de A que volta do main com B ja no ar nao vai ao espectador, nem tira a vez da de B', async () => {
+  const { sala, sinais, partidas, sessoes } = montar({ segurar: true, segurarSessao: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] });
+  await tick();
+  partidas[0]({ ok: true });
+  await tick(); // A no ar; a sessao do 2 ainda no main
+  const b = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['2'] });
+  await tick();
+  partidas[1]({ ok: true });
+  for (let espera = 0; sessoes.length < 2 && espera < 50; espera += 1) await tick();
+  sessoes[0](); // a resposta velha chega com B ja no ar
+  assert.equal(await a, true);
+  sessoes[1]();
+  assert.equal(await b, true);
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => [m.to, m.sessao]), [['2', 102]]);
+});
+
+test('nativo-fim de uma oferta que ainda esperava a porta: ela nao entra, e o main fecha a sessao', async () => {
+  const { sala, sinais, chamadas, aceites } = montar({ segurarAceite: true });
+  const oferta = sala.aoMensagem({ type: 'nativo-oferta', from: '3', origem: '3', sessao: 7, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  await tick();
+  await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 7, motivo: 'fim' });
+  aceites[0]({ aceita: true, porta: 9020 });
+  await oferta;
+  assert.equal(sala.sessoesRecepcao.size, 0);
+  assert.deepEqual(chamadas.at(-1), ['fimRecepcao', 7, 'fim']);
+  assert.deepEqual(sinais, [], 'quem transmite ja encerrou: nada a responder');
+});
+
+test('oferta da fonte nova com a velha ainda esperando a porta: a velha nao entra depois', async () => {
+  const { sala, sinais, chamadas, aceites } = montar({ segurarAceite: true });
+  const oferta = (sessao) => sala.aoMensagem({ type: 'nativo-oferta', from: '3', origem: '3', sessao, chave: 'K',
+    fecN: 10, protocolo: 1 });
+  const velha = oferta(7);
+  await tick();
+  const nova = oferta(8);
+  await tick();
+  aceites[1]({ aceita: true, porta: 9020 }); // a nova encontrou a porta aberta
+  await nova;
+  // O main ja recusa a velha (gerente.aceitarOferta); aqui ele a aceitou mesmo assim, e a pagina nao a poe
+  // no lugar da nova: fecha a sessao e responde a recusa.
+  aceites[0]({ aceita: true, porta: 9020 });
+  await velha;
+  assert.deepEqual([...sala.sessoesRecepcao.keys()], [8]);
+  assert.deepEqual(chamadas.at(-1), ['fimRecepcao', 7, 'substituida']);
+  assert.deepEqual(sinais.map((m) => [m.sessao, m.aceita, m.motivo]), [[8, true, undefined],
+    [7, false, 'substituida']]);
+});
+
+test('sala desmontada com oferta esperando a porta: ela nao entra na sala seguinte', async () => {
+  const { sala, chamadas, aceites } = montar({ segurarAceite: true });
+  const oferta = sala.aoMensagem({ type: 'nativo-oferta', from: '3', origem: '3', sessao: 7, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  await tick();
+  sala.encerrarRecepcoes();
+  aceites[0]({ aceita: true, porta: 9020 });
+  await oferta;
+  assert.equal(sala.sessoesRecepcao.size, 0);
+  assert.deepEqual(chamadas.at(-1), ['fimRecepcao', 7, 'fim']);
+});
+
+// ---------- Rodada 4 do Codex (18/12/2026) ----------
+
+test('troca de fonte: a queda do exe da fonte anterior no meio da partida nao desarma a nova', async () => {
+  const { sala, chamadas, partidas, logs } = montar({ segurar: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  await tick();
+  partidas[0]({ ok: true, geracao: 1 });
+  assert.equal(await a, true);
+  const b = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: [] });
+  await tick();
+  // O exe de A caiu antes de a troca chegar ao main: o evento vem com a geracao de A.
+  sala.aoEventoMain({ tipo: 'envio-caiu', codigo: 3, sessoes: [], geracao: 1 });
+  partidas[1]({ ok: true, geracao: 2 });
+  assert.equal(await b, true);
+  assert.equal(sala.enviando, true);
+  assert.match(logs.at(-2), /fonte anterior caiu \(3\)/);
+  await sala.pararEnvio();
+  assert.deepEqual(nomes(chamadas).filter((n) => n === 'pararEnvio'), ['pararEnvio'], 'o Parar chega ao main');
+});
+
+test('a queda do exe da fonte de agora (mesma geracao) desarma: o Parar seguinte nao vai ao main', async () => {
+  const { sala, chamadas, partidas } = montar({ segurar: true });
+  const a = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  await tick();
+  partidas[0]({ ok: true, geracao: 1 });
+  await a;
+  sala.aoEventoMain({ tipo: 'envio-caiu', codigo: 3, sessoes: [], geracao: 1 });
+  assert.equal(sala.enviando, false);
+  await sala.pararEnvio();
+  assert.equal(nomes(chamadas).includes('pararEnvio'), false);
+});
+
+test('malha desmontada (reconexao sem retomada): as sessoes de envio acabam e o id que volta recebe oferta nova',
+  async () => {
+    const { sala, chamadas, sinais, coberturas } = montar();
+    await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['7'] });
+    sala.aoEventoMain({ tipo: 'envio-entregando', sessao: 101, peerId: '7' });
+    assert.equal(sala.cobre('7'), true);
+    sala.encerrarRecepcoes();
+    assert.deepEqual(chamadas.slice(-2), [['fimEnvio', 101, 'fim'], ['esquecerPeers']]);
+    assert.equal(sala.cobre('7'), false);
+    assert.equal(sala.dispensaWebrtc('7'), false, 'o 7 da malha nova nao nasce com o video WebRTC suspenso');
+    assert.deepEqual(coberturas, [['7', true]], 'nada a religar na malha velha');
+    assert.equal(sala.enviando, true, 'a fonte segue armada');
+    await sala.ofertar('7');
+    assert.equal(sinais.at(-1).type, 'nativo-oferta');
+    assert.equal(sinais.at(-1).sessao, 102);
+  });
+
+test('malha desmontada com a partida no main: ela nao oferta aos ids da velha, so a quem chegou na nova', async () => {
+  const { sala, chamadas, partidas } = montar({ segurar: true });
+  const p = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3'] });
+  await tick();
+  sala.encerrarRecepcoes();
+  await sala.ofertar('3'); // o 3 da malha nova chegou com a partida ainda no main
+  partidas[0]({ ok: true, geracao: 1 });
+  assert.equal(await p, true);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'novaSessao'), [['novaSessao', '3']]);
+});
+
+test('malha desmontada com uma oferta esperando o main: ela nao sai, e o main solta a sessao', async () => {
+  const { sala, chamadas, sinais, sessoes } = montar({ segurarSessao: true });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  const o = sala.ofertar('7');
+  await tick();
+  sala.encerrarRecepcoes();
+  sessoes[0]();
+  await o;
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta'), []);
+  assert.deepEqual(chamadas.at(-1), ['fimEnvio', 101, 'fim']);
+  assert.equal(sala.sessoesEnvio.size, 0);
+});
+
+test('oferta repetida (mesma sessao) com a primeira esperando a porta: abre uma vez, e o nativo-fim vale', async () => {
+  const { sala, chamadas, sinais, aceites } = montar({ segurarAceite: true });
+  const oferta = { type: 'nativo-oferta', from: '3', origem: '3', sessao: 11, chave: 'K', fecN: 10, protocolo: 1 };
+  const primeira = sala.aoMensagem(oferta);
+  await tick();
+  const segunda = sala.aoMensagem(oferta);
+  await tick();
+  const abertas = chamadas.filter((c) => c[0] === 'aceitarOferta').length;
+  await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 11, motivo: 'fim' });
+  for (const soltar of aceites) soltar({ aceita: true, porta: 9020 });
+  await primeira;
+  await segunda;
+  assert.equal(abertas, 1);
+  assert.equal(sala.sessoesRecepcao.size, 0);
+  assert.deepEqual(chamadas.at(-1), ['fimRecepcao', 11, 'fim']);
+  assert.deepEqual(sinais, [], 'nada de aceita depois do fim');
+});
+
+test('oferta repetida de uma sessao no ar: ela segue, sem resposta nova nem fim', async () => {
+  const { sala, chamadas, sinais, decs } = montar();
+  const oferta = { type: 'nativo-oferta', from: '3', origem: '3', sessao: 11, chave: 'K', fecN: 10, protocolo: 1 };
+  await sala.aoMensagem(oferta);
+  assert.deepEqual(sinais, [{ type: 'nativo-resposta', to: '3', sessao: 11, aceita: true, porta: 9020 }]);
+  await sala.aoMensagem(oferta);
+  assert.deepEqual([...sala.sessoesRecepcao.keys()], [11]);
+  assert.equal(decs[0].fechado, false);
+  assert.equal(sinais.length, 1);
+  assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta').length, 1);
+  assert.equal(chamadas.some((c) => c[0] === 'fimRecepcao'), false);
+});
+
+test('duas ofertas ao mesmo espectador com a sessao ainda no main: sai uma so', async () => {
+  const { sala, chamadas, sinais, sessoes } = montar({ segurarSessao: true });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  const a = sala.ofertar('8'); // a partida...
+  const b = sala.ofertar('8'); // ...e a oferta WebRTC a ele (offerOwnStreamTo)
+  await tick();
+  assert.equal(sessoes.length, 1);
+  sessoes[0]();
+  await Promise.all([a, b]);
+  assert.equal(chamadas.filter((c) => c[0] === 'novaSessao').length, 1);
+  assert.equal(sinais.filter((m) => m.type === 'nativo-oferta').length, 1);
+});
+
+test('oferta em curso da fonte anterior nao segura a da fonte nova ao mesmo espectador', async () => {
+  const { sala, sinais, sessoes } = montar({ segurarSessao: true });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  const velha = sala.ofertar('8');
+  await tick();
+  const troca = sala.iniciarEnvio({ sourceId: 'window:5:0', peers: ['8'] });
+  await tick();
+  assert.equal(sessoes.length, 2, 'a fonte nova pediu a sessao dela');
+  sessoes[0]();
+  sessoes[1]();
+  await velha;
+  await troca;
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => m.sessao), [102]);
+});
+
+// ---------- Rodada 5 do Codex (18/12/2026) ----------
+
+const sessaoDe = (sala, peerId) => [...sala.sessoesEnvio].find(([, p]) => p === peerId)?.[0] ?? null;
+
+test('oferta sem resposta (perdida com a sinalizacao fora): a sessao sai do main e vai outra; depois de 3, a cada 60 s',
+  async () => {
+    let t = 0; // o relogio anda com os prazos: a fila da sinalizacao conta por segundo
+    const { sala, sinais, chamadas, timers, dispararTimers: disparar, logs } = montar({ agora: () => t });
+    const dispararTimers = () => {
+      t += 15000;
+      disparar();
+    };
+    await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8'] });
+    assert.deepEqual(sinais.map((m) => [m.type, m.sessao]), [['nativo-oferta', 101]]);
+    assert.equal(timers.filter((t) => t.vivo).length, 1);
+    assert.equal(timers[0].ms, 15000);
+    dispararTimers();
+    await tick();
+    assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio'), [['fimEnvio', 101, 'fim']]);
+    assert.deepEqual(sinais.slice(1).map((m) => [m.type, m.sessao]), [['nativo-fim', 101], ['nativo-oferta', 102]]);
+    assert.equal(sinais[1].to, '8');
+    dispararTimers();
+    await tick();
+    dispararTimers(); // a terceira sem resposta: fica no WebRTC e passa a ofertar devagar
+    await tick();
+    assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => m.sessao), [101, 102, 103]);
+    assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio').map((c) => c[1]), [101, 102, 103]);
+    assert.deepEqual(timers.filter((t) => t.vivo).map((t) => t.ms), [60000]);
+    assert.equal(sessaoDe(sala, '8'), null, 'a proxima oferta (offerOwnStreamTo) nao fica barrada');
+    assert.match(logs.at(-1), /oferta 103 a 8 sem resposta em 15 s: fica no WebRTC e oferta de novo a cada 60 s/);
+    const linhas = logs.length;
+    dispararTimers(); // passou 1 min: outra
+    await tick();
+    assert.equal(sinais.at(-1).sessao, 104);
+    dispararTimers(); // sem resposta de novo: mais 1 min, sem outra linha
+    await tick();
+    assert.deepEqual(timers.filter((t) => t.vivo).map((t) => t.ms), [60000]);
+    assert.equal(logs.length, linhas);
+    // A oferta de fora (offerOwnStreamTo) entra na hora e leva a lenta embora.
+    await sala.ofertar('8');
+    assert.equal(sinais.at(-1).sessao, 105);
+    assert.deepEqual(timers.filter((t) => t.vivo).map((t) => t.ms), [15000]);
+  });
+
+test('oferta respondida a tempo: o timer cai e a conta de tentativas zera', async () => {
+  const { sala, sinais, chamadas, timers, dispararTimers } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8'] });
+  dispararTimers(); // 101 sem resposta: vai a 102
+  await tick();
+  await sala.aoMensagem({ type: 'nativo-resposta', from: '8', sessao: 102, aceita: true, porta: 9020 });
+  assert.equal(timers.filter((t) => t.vivo).length, 0);
+  dispararTimers();
+  await tick();
+  assert.equal(sessaoDe(sala, '8'), 102, 'a aceita segue no ar');
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio').map((c) => c[1]), [101]);
+  // Zerada: a proxima sessao dele sem resposta ainda ganha outras duas.
+  await sala.aoMensagem({ type: 'nativo-fim', from: '8', sessao: 102, motivo: 'fim' });
+  await sala.ofertar('8');
+  dispararTimers();
+  await tick();
+  dispararTimers();
+  await tick();
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => m.sessao), [101, 102, 103, 104, 105]);
+});
+
+test('copia atrasada da oferta velha depois da nova: nao derruba a nova nem reabre a velha', async () => {
+  const { sala, chamadas, decs } = montar();
+  const oferta = (sessao) => ({ type: 'nativo-oferta', from: '3', origem: '3', sessao, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  await sala.aoMensagem(oferta(11));
+  await sala.aoMensagem(oferta(12)); // fonte nova: substitui a 11
+  await sala.aoMensagem(oferta(11)); // copia atrasada
+  assert.deepEqual([...sala.sessoesRecepcao.keys()], [12]);
+  assert.equal(decs[1].fechado, false);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'aceitarOferta').map((c) => c[1].sessao), [11, 12]);
+});
+
+test('copia atrasada de uma oferta que o nativo-fim ja encerrou: nao reabre', async () => {
+  const { sala, chamadas } = montar();
+  const oferta = { type: 'nativo-oferta', from: '3', origem: '3', sessao: 11, chave: 'K', fecN: 10, protocolo: 1 };
+  await sala.aoMensagem(oferta);
+  await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 11, motivo: 'fim' });
+  await sala.aoMensagem(oferta);
+  assert.equal(sala.sessoesRecepcao.size, 0);
+  assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta').length, 1);
+});
+
+test('nativo-fim de uma oferta que nao chegou: a copia que vier depois nao abre', async () => {
+  const { sala, chamadas } = montar();
+  await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 11, motivo: 'fim' });
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '3', origem: '3', sessao: 11, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  assert.equal(chamadas.some((c) => c[0] === 'aceitarOferta'), false);
+});
+
+test('mesma sessao sorteada por duas origens: a segunda e recusada, e o nativo-fim da primeira ainda vale',
+  async () => {
+    const { sala, chamadas, sinais, aceites } = montar({ segurarAceite: true });
+    const oferta = (de) => ({ type: 'nativo-oferta', from: de, origem: de, sessao: 11, chave: 'K', fecN: 10,
+      protocolo: 1 });
+    const primeira = sala.aoMensagem(oferta('3')); // esperando a porta (o firewall)
+    await tick();
+    await sala.aoMensagem(oferta('4'));
+    assert.deepEqual(sinais, [{ type: 'nativo-resposta', to: '4', sessao: 11, aceita: false, motivo: 'sessao' }]);
+    await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 11, motivo: 'fim' });
+    aceites[0]({ aceita: true, porta: 9020 });
+    await primeira;
+    assert.equal(sala.sessoesRecepcao.size, 0, 'a encerrada nao entra');
+    assert.deepEqual(chamadas.filter((c) => c[0] === 'fimRecepcao'), [['fimRecepcao', 11, 'fim']]);
+    assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta').length, 1);
+  });
+
+test('as ofertas vistas sao por origem: as de outra nao empurram a copia velha para dentro de novo', async () => {
+  const { sala, chamadas } = montar();
+  const oferta = (de, sessao) => ({ type: 'nativo-oferta', from: de, origem: de, sessao, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  await sala.aoMensagem(oferta('3', 11));
+  await sala.aoMensagem(oferta('3', 12));
+  for (let i = 0; i < 300; i++) await sala.aoMensagem(oferta('4', 1000 + i));
+  await sala.aoMensagem(oferta('3', 11)); // copia atrasada
+  assert.equal(sala.sessoesRecepcao.has(12), true);
+  assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta' && c[1].origem === '3').length, 2);
+});
+
+test('espectador que sai com a sessao dele ainda no main: a oferta nao sai e o main solta a sessao', async () => {
+  const { sala, sinais, chamadas, sessoes, timers } = montar({ segurarSessao: true });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: [] });
+  const p = sala.ofertar('8');
+  await tick();
+  sala.peerSaiu('8');
+  sessoes[0]();
+  await p;
+  assert.equal(sinais.some((m) => m.type === 'nativo-oferta'), false);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio'), [['fimEnvio', 101, 'fim']]);
+  assert.equal(timers.length, 0);
+});
+
+test('espectador que sai durante a partida: ela nao oferta a ele, so aos outros', async () => {
+  const { sala, sinais, partidas } = montar({ segurar: true });
+  const ini = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8', '9'] });
+  await tick();
+  sala.peerSaiu('8');
+  partidas[0]({ ok: true });
+  await ini;
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => m.to), ['9']);
+});
+
+test('espectador que chega e sai durante a partida: ela nao oferta a ele', async () => {
+  const { sala, sinais, partidas } = montar({ segurar: true });
+  const ini = sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['9'] });
+  await tick();
+  await sala.ofertar('7'); // chegou com a partida subindo
+  sala.peerSaiu('7');
+  partidas[0]({ ok: true });
+  await ini;
+  assert.deepEqual(sinais.filter((m) => m.type === 'nativo-oferta').map((m) => m.to), ['9']);
+});
+
+test('espectador que sai com a oferta sem resposta: o timer dele cai junto', async () => {
+  const { sala, sinais, chamadas, timers, dispararTimers } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8'] });
+  sala.peerSaiu('8');
+  assert.equal(timers.filter((t) => t.vivo).length, 0);
+  dispararTimers();
+  await tick();
+  assert.equal(sinais.filter((m) => m.type === 'nativo-oferta').length, 1);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio').map((c) => c[1]), [101]);
+});
+
+test('timers das ofertas sem resposta e da oferta lenta caem com a malha, a troca, o Parar e a saida', async () => {
+  for (const fim of ['malha', 'troca', 'parar', 'saiu']) {
+    let t = 0;
+    const { sala, timers, dispararTimers: disparar } = montar({ agora: () => t });
+    const dispararTimers = () => {
+      t += 15000;
+      disparar();
+    };
+    await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8', '9'] });
+    assert.equal(timers.filter((t) => t.vivo).length, 2, fim);
+    for (let i = 0; i < 3; i++) {
+      dispararTimers();
+      await tick();
+    }
+    assert.deepEqual(timers.filter((t) => t.vivo).map((t) => t.ms), [60000, 60000], `${fim}: as duas na lenta`);
+    if (fim === 'malha') sala.encerrarRecepcoes();
+    else if (fim === 'troca') await sala.iniciarEnvio({ sourceId: 'window:5:0', peers: [] });
+    else if (fim === 'parar') await sala.pararEnvio();
+    else {
+      sala.peerSaiu('8');
+      sala.peerSaiu('9');
+    }
+    assert.equal(timers.filter((t) => t.vivo).length, 0, fim);
+  }
+});
+
+// ---------- Rodadas 6 e 7 do Codex (19/12/2026): a fila da sinalizacao ----------
+
+test('fila da sinalizacao: uma mensagem nativo-* a cada 200 ms, e o prazo da oferta corre da saida', async () => {
+  let t = 0;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t });
+  const peers = Array.from({ length: 12 }, (_, i) => String(i + 2));
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers });
+  assert.equal(sinais.length, 1);
+  assert.equal(timers.filter((x) => x.vivo && x.ms === 15000).length, 1, 'so a que saiu tem prazo');
+  for (let k = 2; k <= 12; k++) {
+    assert.deepEqual(timers.filter((x) => x.vivo && x.ms !== 15000).map((x) => x.ms), [200]);
+    proximaVez(timers, (ms) => { t += ms; });
+    assert.equal(sinais.length, k);
+  }
+  assert.deepEqual(sinais.map((m) => m.to), peers);
+  assert.equal(timers.filter((x) => x.vivo && x.ms === 15000).length, 12);
+  assert.equal(timers.filter((x) => x.vivo && x.ms !== 15000).length, 0, 'fila vazia, sem timer');
+});
+
+test('fila da sinalizacao: a oferta que esperava a vez nao sai para quem ja saiu', async () => {
+  let t = 0;
+  const { sala, sinais, chamadas, timers } = montar({ relogioFila: () => t });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3', '4'] });
+  assert.equal(sinais.length, 1);
+  sala.peerSaiu('4');
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'fimEnvio').map((c) => c[1]), [103]);
+  while (proximaVez(timers, (ms) => { t += ms; }));
+  assert.deepEqual(sinais.map((m) => m.to), ['2', '3']);
+  assert.equal(timers.filter((x) => x.vivo && x.ms === 15000).length, 2);
+});
+
+test('fila da sinalizacao: a mensagem que cai na saida nao gasta a vez da seguinte', async () => {
+  let t = 0;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3', '4'] });
+  sala.peerSaiu('3'); // a do meio cai na saida
+  proximaVez(timers, (ms) => { t += ms; });
+  assert.deepEqual(sinais.map((m) => m.to), ['2', '4']);
+});
+
+test('fila da sinalizacao: a malha desmontada leva o que esperava a vez, ofertas e respostas', async () => {
+  let t = 0;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t, podeReceber: false });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3'] });
+  // Duas recusas (este PC tambem assiste) esperando a vez, para ids da malha que vai embora.
+  for (const de of ['20', '21']) {
+    await sala.aoMensagem({ type: 'nativo-oferta', from: de, origem: de, sessao: Number(de), chave: 'K', fecN: 10,
+      protocolo: 1 });
+  }
+  assert.equal(sinais.length, 1);
+  sala.encerrarRecepcoes();
+  while (proximaVez(timers, (ms) => { t += ms; }));
+  assert.equal(sinais.length, 1, 'nada da malha velha sai na nova');
+});
+
+test('dez ofertas sem resposta de uma vez: os fins e as ofertas novas saem todos, pela fila', async () => {
+  let t = 0;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t });
+  const peers = Array.from({ length: 10 }, (_, i) => String(i + 2));
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers });
+  const escoarTudo = async () => {
+    while (proximaVez(timers, (ms) => { t += ms; })) await tick();
+  };
+  await escoarTudo();
+  assert.equal(sinais.length, 10);
+  t += 15000;
+  for (const x of timers.filter((y) => y.vivo && y.ms === 15000)) {
+    x.vivo = false;
+    x.fn();
+  }
+  await tick();
+  await escoarTudo();
+  const tipos = sinais.slice(10).map((m) => m.type);
+  assert.equal(tipos.filter((x) => x === 'nativo-fim').length, 10);
+  assert.equal(tipos.filter((x) => x === 'nativo-oferta').length, 10, 'nenhuma oferta nova perdida');
+  assert.deepEqual(new Set(sinais.slice(10).filter((m) => m.type === 'nativo-oferta').map((m) => m.to)),
+    new Set(peers));
+});
+
+test('fila da sinalizacao: a resposta passa na frente das ofertas que esperam a vez', async () => {
+  let t = 0;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3', '4'] });
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '9', origem: '9', sessao: 11, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  while (proximaVez(timers, (ms) => { t += ms; }));
+  assert.deepEqual(sinais.map((m) => [m.type, m.to]), [['nativo-oferta', '2'], ['nativo-resposta', '9'],
+    ['nativo-oferta', '3'], ['nativo-oferta', '4']]);
+});
+
+test('fila da sinalizacao: o aceite que esperava a vez nao sai se a recepcao ja acabou', async () => {
+  let t = 0;
+  const { sala, sinais, timers, chamadas } = montar({ relogioFila: () => t });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2'] }); // a fila acabou de mandar uma
+  await sala.aoMensagem({ type: 'nativo-oferta', from: '9', origem: '9', sessao: 11, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  assert.equal(sala.sessoesRecepcao.has(11), true);
+  // Quem transmite desistiu (o prazo dele) antes de o aceite sair.
+  await sala.aoMensagem({ type: 'nativo-fim', from: '9', sessao: 11, motivo: 'fim' });
+  while (proximaVez(timers, (ms) => { t += ms; }));
+  assert.deepEqual(sinais.map((m) => m.type), ['nativo-oferta']);
+  assert.deepEqual(chamadas.filter((c) => c[0] === 'fimRecepcao'), [['fimRecepcao', 11, 'fim']]);
+});
+
+test('fila da sinalizacao: envio que lanca nao trava a fila, e a oferta perdida ganha o prazo dela', async () => {
+  const { sala, sinais, timers, logs } = montar({ falharSinais: 1 });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3'] });
+  assert.deepEqual(sinais.map((m) => m.to), ['3']);
+  assert.equal(timers.filter((x) => x.vivo && x.ms === 15000).length, 2, 'a que nao saiu tambem tem prazo');
+  assert.ok(logs.some((l) => /nativo-oferta nao saiu: socket fechado/.test(l)));
+});
+
+test('oferta lenta na pausa: espera a volta (aceita, subiria o exe com a tela pausada)', async () => {
+  const { sala, sinais, timers, dispararTimers } = montar();
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['8'] });
+  for (let k = 0; k < 3; k++) {
+    dispararTimers();
+    await tick();
+  }
+  assert.deepEqual(timers.filter((x) => x.vivo).map((x) => x.ms), [60000]);
+  const ofertas = () => sinais.filter((m) => m.type === 'nativo-oferta').length;
+  const antes = ofertas();
+  sala.pausar(true);
+  dispararTimers(); // passou 1 min, com a tela pausada
+  await tick();
+  assert.equal(ofertas(), antes);
+  assert.deepEqual(timers.filter((x) => x.vivo).map((x) => x.ms), [60000], 'mais uma volta');
+  sala.pausar(false);
+  dispararTimers();
+  await tick();
+  assert.equal(ofertas(), antes + 1);
+});
+
+test('ofertas vistas: 300 fins da mesma origem nao empurram a oferta velha para fora', async () => {
+  const { sala, chamadas } = montar();
+  const oferta = (sessao) => ({ type: 'nativo-oferta', from: '3', origem: '3', sessao, chave: 'K', fecN: 10,
+    protocolo: 1 });
+  await sala.aoMensagem(oferta(11));
+  await sala.aoMensagem(oferta(12)); // a da fonte nova: a 11 sai
+  for (let k = 0; k < 300; k++) {
+    await sala.aoMensagem({ type: 'nativo-fim', from: '3', sessao: 1000 + k, motivo: 'fim' });
+  }
+  await sala.aoMensagem(oferta(11)); // copia atrasada
+  assert.equal(sala.sessoesRecepcao.has(12), true);
+  assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta').length, 2);
+});
+
+test('malha desmontada esquece as ofertas vistas: os ids da nova sao outras pessoas', async () => {
+  const { sala, chamadas } = montar();
+  const oferta = { type: 'nativo-oferta', from: '3', origem: '3', sessao: 11, chave: 'K', fecN: 10, protocolo: 1 };
+  await sala.aoMensagem(oferta);
+  sala.encerrarRecepcoes();
+  await sala.aoMensagem(oferta); // o '3' da malha nova, com a mesma sessao sorteada
+  assert.equal(chamadas.filter((c) => c[0] === 'aceitarOferta').length, 2);
+});
+
+test('fila da sinalizacao: relogio que volta (ajuste para tras) nao a deixa parada', async () => {
+  let t = 10000;
+  const { sala, sinais, timers } = montar({ relogioFila: () => t });
+  await sala.iniciarEnvio({ sourceId: 'screen:0:0', peers: ['2', '3'] });
+  assert.equal(sinais.length, 1);
+  t = 2000; // o relogio voltou 8 s
+  const vez = timers.find((x) => x.vivo && x.ms <= 200);
+  vez.vivo = false;
+  vez.fn();
+  assert.equal(sinais.length, 2);
 });

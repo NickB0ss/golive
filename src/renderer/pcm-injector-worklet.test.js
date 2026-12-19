@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PcmRing, PcmInjectorProcessor, DEFAULTS } = require('./pcm-injector-worklet');
+const { PcmRing, PcmInjectorProcessor, DEFAULTS, RING_SERVICO } = require('./pcm-injector-worklet');
 
 /** PCM planar com valores previsiveis: o quadro `i` vale `i` nos dois
  * canais (canal 1 com sinal trocado, pra flagrar troca de canal). */
@@ -410,4 +410,232 @@ test('relatorio da worklet: pausa longa da fonte tambem manda relatorio', () => 
   assert.equal(posts.length, 1, 'sem a pausa na assinatura, nada saia');
   assert.equal(posts[0].pausas, 1);
   assert.equal(posts[0].underruns, 0);
+});
+
+// ---------- Servico de audio (dez/2026): PCM entrelacado direto na worklet ----------
+
+test('entrelacado escreve igual ao planar, com volta no fim do buffer e corte no teto', () => {
+  const op = { capacityFrames: 1000, tetoFrames: 600, alvoFrames: 0 };
+  const planar = new PcmRing(op);
+  const direto = new PcmRing(op);
+  let de = 1;
+  for (const n of [480, 480, 300, 90]) {
+    planar.write(pcm(de, n), 2, n);
+    assert.equal(direto.writeInterleaved(entrelacado(de, n), 2, n), n);
+    de += n;
+    const a = saida(128);
+    const b = saida(128);
+    planar.read(a);
+    direto.read(b);
+    assert.deepEqual(b, a);
+  }
+  assert.equal(direto.droppedFrames, planar.droppedFrames);
+  assert.ok(direto.droppedFrames > 0, 'o teto cortou nos dois');
+  // Bloco maior que a capacidade: fica o mais novo, como no planar.
+  planar.write(pcm(5000, 1500), 2, 1500);
+  direto.writeInterleaved(entrelacado(5000, 1500), 2, 1500);
+  const a = saida(128);
+  const b = saida(128);
+  planar.read(a);
+  direto.read(b);
+  assert.deepEqual(b, a);
+});
+
+test('entrelacado: canais diferentes, bloco curto ou tipo errado sao ignorados sem mexer no ring', () => {
+  const ring = new PcmRing({ alvoFrames: 0 });
+  assert.equal(ring.writeInterleaved(entrelacado(1, 10, 1), 1, 10), 0);
+  assert.equal(ring.writeInterleaved(new Float32Array(10), 2, 10), 0);
+  assert.equal(ring.writeInterleaved([1, 2, 3, 4], 2, 2), 0);
+  assert.equal(ring.writeInterleaved(undefined, 2), 0);
+  assert.equal(ring.backlogFrames(), 0);
+  assert.equal(ring.writeInterleaved(entrelacado(1, 10), 2), 10, 'sem frames, deduz do tamanho');
+});
+
+test('worklet: a porta do servico escreve direto no ring, com o alvo e o teto do RING_SERVICO', () => {
+  assert.equal(new PcmInjectorProcessor().ring.alvo, DEFAULTS.alvoFrames, 'caminho antigo: o alvo de sempre');
+  const proc = new PcmInjectorProcessor({ processorOptions: { servico: true } });
+  assert.equal(proc.ring.alvo, RING_SERVICO.alvoFrames);
+  assert.equal(proc.ring.teto, RING_SERVICO.tetoFrames);
+  const fechadas = [];
+  const porta = (nome) => ({ onmessage: null, postMessage() {}, close: () => fechadas.push(nome) });
+  const p1 = porta('p1');
+  proc.port.onmessage({ data: { tipo: 'porta', porta: p1 } });
+  assert.equal(typeof p1.onmessage, 'function');
+  p1.onmessage({ data: { samples: entrelacado(1, 480), channels: 2, frames: 480 } });
+  assert.equal(proc.ring.backlogFrames(), 480);
+  // Porta nova (captura refeita): a anterior fecha.
+  const p2 = porta('p2');
+  proc.port.onmessage({ data: { tipo: 'porta', porta: p2 } });
+  assert.deepEqual(fechadas, ['p1']);
+  // Mensagem torta na porta nao derruba a worklet.
+  p2.onmessage({ data: null });
+  p2.onmessage({ data: { samples: 'x', channels: 2 } });
+  assert.equal(proc.ring.backlogFrames(), 480);
+  // O caminho antigo (planos pela porta do node) segue valendo.
+  proc.port.onmessage({ data: { planes: pcm(1, 100), channels: 2, frames: 100 } });
+  assert.equal(proc.ring.backlogFrames(), 580);
+});
+
+test('o alvo do servico fica abaixo do antigo e com folga ate o teto', () => {
+  assert.ok(RING_SERVICO.alvoFrames < DEFAULTS.alvoFrames);
+  assert.ok(RING_SERVICO.alvoFrames + RING_SERVICO.folgaFrames < RING_SERVICO.tetoFrames);
+  assert.ok(RING_SERVICO.esperaMaxFrames <= RING_SERVICO.alvoFrames);
+});
+
+test('relatorio da worklet: sem evento, um de rotina a cada ~10 s com o atraso medio e o maximo', () => {
+  const proc = new PcmInjectorProcessor({ processorOptions: { servico: true } });
+  const posts = [];
+  proc.port.postMessage = (m) => posts.push(m);
+  // Fonte em dia: 128 quadros por quantum, o backlog parado no alvo.
+  const bloco = { samples: new Float32Array(256).fill(0.1), channels: 2, frames: 128 };
+  proc.ring.writeInterleaved(new Float32Array(RING_SERVICO.alvoFrames * 2), 2, RING_SERVICO.alvoFrames);
+  const passo = () => {
+    proc.ring.writeInterleaved(bloco.samples, bloco.channels, bloco.frames);
+    proc.process([], [saida(128)]);
+  };
+  for (let i = 0; i < 3749; i++) passo();
+  assert.deepEqual(posts, [], 'antes de ~10 s, nada');
+  passo();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].rotina, true);
+  assert.equal(posts[0].quanta, 3750);
+  assert.equal(posts[0].droppedFrames, 0);
+  assert.ok(Math.abs(posts[0].backlogMedioFrames - RING_SERVICO.alvoFrames) <= 128,
+    `medio ${posts[0].backlogMedioFrames}`);
+  assert.ok(posts[0].backlogMaxFrames >= posts[0].backlogMedioFrames);
+  // Um evento no meio sai na hora (rotina: false) e reinicia a contagem da rotina.
+  for (let i = 0; i < 500; i++) passo();
+  for (let i = 0; i < 400; i++) proc.process([], [saida(128)]); // seca
+  for (let i = 0; i < 400; i++) passo();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].rotina, false);
+  assert.equal(posts[1].pausas, 1);
+});
+
+test('servico: falta que um alvo maior cobriria sobe o alvo o tanto que faltou, ate 60 ms; silencio longo nao', () => {
+  const comBuraco = (ring, quanta) => {
+    ring.write(pcm(1, ring.alvo), 2);
+    ring.read(saida(128)); // tocando no alvo
+    while (ring.backlogFrames() > 0) ring.read(saida(128)); // a entrega parou: o ring seca
+    for (let i = 0; i < quanta; i++) ring.read(saida(128)); // buraco
+    ring.write(pcm(1, Math.max(3000, ring.alvo)), 2); // a rajada atrasada chega (o bastante para o alvo)
+    ring.read(saida(128));
+  };
+  const ring = new PcmRing(RING_SERVICO);
+  comBuraco(ring, 5); // ~14 ms sem bloco
+  assert.equal(ring.underruns, 1);
+  assert.ok(ring.underrunFrames > 640 && ring.underrunFrames < 768, `buraco ${ring.underrunFrames}`);
+  assert.equal(ring.alvo, RING_SERVICO.alvoFrames + ring.underrunFrames, 'sobe o tanto que faltou');
+  comBuraco(ring, 5);
+  assert.equal(ring.alvo, RING_SERVICO.alvoMaxFrames, 'para em 60 ms');
+  assert.ok(RING_SERVICO.alvoMaxFrames + RING_SERVICO.folgaFrames < RING_SERVICO.tetoFrames);
+  // O programa calou por ~80 ms (mais que o alvo maximo): e falta, mas o alvo nao mexe.
+  const calado = new PcmRing(RING_SERVICO);
+  comBuraco(calado, 30);
+  assert.equal(calado.underruns, 1);
+  assert.equal(calado.alvo, RING_SERVICO.alvoFrames);
+  // O caminho antigo tem alvo fixo.
+  const antigo = new PcmRing();
+  comBuraco(antigo, 7);
+  assert.equal(antigo.underruns, 1);
+  assert.equal(antigo.alvo, DEFAULTS.alvoFrames);
+});
+
+test('relatorio da worklet: a rotina nao atrasa o corte que vem logo depois dela', () => {
+  const proc = new PcmInjectorProcessor({ processorOptions: { servico: true } });
+  const posts = [];
+  proc.port.postMessage = (m) => posts.push(m);
+  const bloco = new Float32Array(256).fill(0.1);
+  proc.ring.writeInterleaved(new Float32Array(RING_SERVICO.alvoFrames * 2), 2, RING_SERVICO.alvoFrames);
+  const passo = () => {
+    proc.ring.writeInterleaved(bloco, 2, 128);
+    proc.process([], [saida(128)]);
+  };
+  for (let i = 0; i < 3750; i++) passo();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].rotina, true);
+  assert.equal(posts[0].alvoFrames, RING_SERVICO.alvoFrames);
+  // Corte logo depois da rotina (rajada acima do teto): sai no quantum seguinte, sem esperar 1 s.
+  proc.ring.writeInterleaved(new Float32Array(RING_SERVICO.tetoFrames * 2), 2, RING_SERVICO.tetoFrames);
+  passo();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].rotina, false);
+  assert.ok(posts[1].droppedFrames > 0);
+});
+
+// ---------- Rodada 3 do Codex (18/12/2026) ----------
+
+test('servico: o alvo sobe pelo que faltou ate o audio voltar, nao pela espera de reencher depois', () => {
+  const ring = new PcmRing(RING_SERVICO);
+  ring.write(pcm(1, ring.alvo), 2);
+  ring.read(saida(128));
+  while (ring.backlogFrames() > 0) ring.read(saida(128)); // a entrega parou
+  const SEM_BLOCO = 4;
+  for (let i = 0; i < SEM_BLOCO; i++) ring.read(saida(128)); // ~10,7 ms sem nada
+  // A entrega volta no ritmo normal, um bloco de 10 ms por vez e sem rajada: o ring espera juntar o alvo.
+  let entregue = 0;
+  let tocado = 0;
+  while (ring.underruns === 0 && tocado < 48000) {
+    while (entregue <= tocado) {
+      ring.write(pcm(1, 480), 2);
+      entregue += 480;
+    }
+    ring.read(saida(128));
+    tocado += 128;
+  }
+  assert.equal(ring.underruns, 1);
+  const subiu = ring.alvo - RING_SERVICO.alvoFrames;
+  assert.ok(Math.abs(subiu - SEM_BLOCO * 128) <= 128, `subiu ${subiu} quadros`);
+  assert.ok(ring.underrunFrames > subiu + 640, 'o silencio ouvido inclui a espera pelo alvo, que nao conta');
+  assert.ok(ring.alvo < RING_SERVICO.alvoMaxFrames);
+});
+
+test('worklet: o main seguiu na captura do servico: a porta velha fecha e o ring volta ao alvo do caminho antigo',
+  () => {
+    const posts = [];
+    const proc = new PcmInjectorProcessor({ processorOptions: { servico: true } });
+    proc.port.postMessage = (m) => posts.push(m);
+    const porta = { postMessage() {}, onmessage: null, fechada: false, close() { this.fechada = true; } };
+    proc.port.onmessage({ data: { tipo: 'porta', porta } });
+    porta.onmessage({ data: { samples: new Float32Array(960), channels: 2, frames: 480 } });
+    assert.equal(proc.via, 'servico');
+    proc.port.onmessage({ data: { planes: [new Float32Array(480), new Float32Array(480)], channels: 2, frames: 480 } });
+    assert.equal(porta.fechada, true, 'PCM atrasado da porta velha nao entra por cima');
+    assert.equal(proc.fonte, null);
+    assert.equal(proc.ring.alvo, DEFAULTS.alvoFrames, 'o jitter do IPC pede o alvo antigo');
+    assert.equal(proc.ring.teto, DEFAULTS.tetoFrames);
+    assert.equal(proc.ring.backlogFrames(), 960, 'o que ja estava no ring fica');
+    // Um corte vira relatorio, e ele diz o caminho de agora.
+    proc.port.onmessage({ data: { planes: [new Float32Array(9600), new Float32Array(9600)], channels: 2,
+      frames: 9600 } });
+    proc.process([], [saida(128)]);
+    assert.equal(posts.at(-1).via, 'main');
+    assert.ok(posts.at(-1).droppedFrames > 0);
+  });
+
+// Rodada 4 do Codex (18/12/2026): a porta vem por window.postMessage e o PCM do main direto do IPC, sem ordem
+// garantida entre eles. Chegando depois do primeiro bloco do main, ela e de antes da troca.
+test('worklet: PCM do main antes da porta do servico: o ring passa ao alvo antigo e a porta que chega depois fecha',
+  () => {
+    const proc = new PcmInjectorProcessor({ processorOptions: { servico: true } });
+    assert.equal(proc.ring.alvo, RING_SERVICO.alvoFrames);
+    proc.port.onmessage({ data: { planes: [new Float32Array(480), new Float32Array(480)], channels: 2, frames: 480 } });
+    assert.equal(proc.via, 'main');
+    assert.equal(proc.ring.alvo, DEFAULTS.alvoFrames, 'o ring ainda era o do servico');
+    assert.equal(proc.ring.teto, DEFAULTS.tetoFrames);
+    const porta = { postMessage() {}, onmessage: null, fechada: false, close() { this.fechada = true; } };
+    proc.port.onmessage({ data: { tipo: 'porta', porta } });
+    assert.equal(porta.fechada, true);
+    assert.equal(porta.onmessage, null, 'nada da porta atrasada entra no ring');
+    assert.equal(proc.fonte, null);
+    assert.equal(proc.via, 'main');
+    assert.equal(proc.ring.alvo, DEFAULTS.alvoFrames);
+  });
+
+test('worklet: captura do main desde o comeco nao mexe no ring no primeiro bloco', () => {
+  const proc = new PcmInjectorProcessor({ processorOptions: { ring: { alvoFrames: 1000, tetoFrames: 4000 } } });
+  proc.port.onmessage({ data: { planes: [new Float32Array(480), new Float32Array(480)], channels: 2, frames: 480 } });
+  assert.equal(proc.via, 'main');
+  assert.equal(proc.ring.alvo, 1000);
+  assert.equal(proc.ring.teto, 4000);
 });

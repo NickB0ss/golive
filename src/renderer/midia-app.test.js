@@ -202,11 +202,13 @@ test('R-05: esgotadas as tentativas segue com a captura crua; captura morta para
   assert.equal(g.stopShare.chamadas.length, 1);
 });
 
-test('R-06: sair da sala transmitindo para o medidor de som', () => {
+test('R-06: sair da sala transmitindo para o medidor de som e o envio nativo (sem aviso)', () => {
   const stopSoundMeter = gravador();
   const el = { classList: { add() {}, remove() {} } };
+  const paradas = [];
+  const salaNativa = { pararEnvio: async (op) => { paradas.push(op); } };
   const { fns } = load(fn('resetShareState') + fn('teardownMedia'), ['teardownMedia'], {
-    console: quieto, stopSoundMeter, $: () => el, shareEpoch: 0, swapEpoch: 0, mediaEpoch: 0,
+    console: quieto, stopSoundMeter, $: () => el, shareEpoch: 0, swapEpoch: 0, mediaEpoch: 0, salaNativa,
     pendingShareAudioCaptures: new Set(), localStream: { getTracks: () => [] }, cameraStream: null,
     screenRelay: null, captureTrack: null, stopNativeAudioFns: [], autoquality: { initialState: () => ({}) },
     screenResolution: new Map(), appliedScreenEncoding: new Map(), screenRelayRecoveries: 2,
@@ -214,6 +216,8 @@ test('R-06: sair da sala transmitindo para o medidor de som', () => {
   });
   fns.teardownMedia();
   assert.ok(stopSoundMeter.chamadas.length >= 1);
+  // Sem isto uma partida nativa ainda no main ofertava pela sinalizacao da sala seguinte (Codex, 18/12/2026).
+  assert.deepEqual(paradas, [{ avisar: false }]);
 });
 
 test('H-A6: o fim da transmissao zera a escolha de som, que a troca de fonte preserva', () => {
@@ -225,7 +229,7 @@ test('H-A6: o fim da transmissao zera a escolha de som, que a troca de fonte pre
     screenRelay: null, captureTrack: null, stopNativeAudioFns: [], autoquality: { initialState: () => ({}) },
     screenResolution: new Map(), appliedScreenEncoding: new Map(), screenRelayRecoveries: 0,
     somPedido: true, discordPedido: true, avisoSomSemFonte: 'unavailable:base-refused',
-    drenarAposentadorias: drenar,
+    drenarAposentadorias: drenar, salaNativa: { pararEnvio: async () => {} },
   });
   fns.teardownMedia();
   assert.equal(drenar.chamadas.length, 1, 'sair da sala para tambem a captura que esperava os senders');

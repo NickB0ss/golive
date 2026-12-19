@@ -31,6 +31,10 @@ const INTERVALO_MIN_KEYFRAME_MS = 500;
 const OLA_INICIAL_MS = 250;
 const OLA_MS = 1000;
 const SILENCIO_MAX_MS = 5000;
+// Ate o primeiro quadro (e ate o primeiro pacote), quem assiste espera mais: desde dez/2026 o golive-media
+// de quem transmite so sobe com a sessao aceita (D3D11 + captura + encoder, ~0,6 s; segundos com a maquina
+// carregada ou com o exe anterior ainda saindo), e esse tempo corre depois de a sessao abrir aqui.
+const PRIMEIRO_QUADRO_MAX_MS = 10000;
 
 // --- Derivadas e enumeracoes das secoes 4 e 5 ---
 const TAM_MIN_DATAGRAMA = TAM_CABECALHO + TAM_HMAC; // 44: datagrama sem payload
@@ -63,7 +67,7 @@ module.exports = {
   MAGIA, VERSAO_PROTOCOLO, TAM_CABECALHO, TAM_HMAC, TAM_MAX_DATAGRAMA, TAM_MAX_PAYLOAD, TAM_FRAGMENTO,
   MAX_FRAGMENTOS, FEC_N_PADRAO, FEC_N_MAX, JANELA_REPLAY, ESPERA_NACK_MS, SUSPEITA_MS, VENCIMENTO_QUADRO_MS,
   MAX_QUADROS_EM_MONTAGEM, BUFFER_REENVIO_MS, INTERVALO_RELATORIO_MS, INTERVALO_MIN_KEYFRAME_MS,
-  OLA_INICIAL_MS, OLA_MS, SILENCIO_MAX_MS,
+  OLA_INICIAL_MS, OLA_MS, SILENCIO_MAX_MS, PRIMEIRO_QUADRO_MAX_MS,
   TAM_MIN_DATAGRAMA, TAM_CHAVE, SEQ_LIMITE, TIPO, FLAG, NACK_QUADRO_INTEIRO, NACK_MAX_ENTRADAS,
   MOTIVO_KEYFRAME, MOTIVO_TCHAU, MOTIVO_FIM_TEXTO, MODO, MOTIVOS_DESCARTE,
 };

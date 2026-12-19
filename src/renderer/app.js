@@ -434,25 +434,32 @@
   let proximoPcNumero = 1;
   const RX_AUDIO_AVISO_MS = 10000;
   const RX_AUDIO_INVENTADO_PCT = 5;
+  // Som esperando isto no buffer do NetEq chega bem atrasado (dez/2026): com o video nativo, que nao se
+  // sincroniza com o audio, fica atras da tela; no WebRTC o video espera junto. Numa LAN saudavel ele fica
+  // perto do alvo minimo (jitterBufferTarget, 50 ms); sobe com rede instavel ou fila cheia.
+  const RX_AUDIO_BUFFER_ALTO_MS = 150;
 
   // Uma linha quando o audio de uma entrada falhou na janela (~2 s, refreshStallTransport): RTP parado,
-  // ou mais de 5 % do que tocou inventado pelo NetEq (pacote que nao chegou a tempo). No maximo uma a
-  // cada 10 s por entrada, com o estado da PC.
+  // mais de 5 % do que tocou inventado pelo NetEq (pacote que nao chegou a tempo), ou o som esperando
+  // 150 ms ou mais no buffer dele. No maximo uma a cada 10 s por entrada, com o estado da PC.
   function logAudioRecebido(rxKey, pc, peerId, kind, sample) {
     if (!pcNumero.has(pc)) pcNumero.set(pc, proximoPcNumero++);
     let porEntrada = rxAudioPrev.get(pc);
     if (!porEntrada) rxAudioPrev.set(pc, porEntrada = new Map());
     const janela = rxstats.audioWindow(sample, porEntrada.get(rxKey));
     porEntrada.set(rxKey, sample);
-    if (!janela || (!janela.rtpParado && janela.concealedPct < RX_AUDIO_INVENTADO_PCT)) return;
+    const bufferAlto = janela?.bufferMs != null && janela.bufferMs >= RX_AUDIO_BUFFER_ALTO_MS;
+    if (!janela || (!janela.rtpParado && janela.concealedPct < RX_AUDIO_INVENTADO_PCT && !bufferAlto)) return;
     const agora = Date.now();
     const ultimo = rxAudioAviso.get(rxKey);
     if (ultimo !== undefined && agora - ultimo < RX_AUDIO_AVISO_MS) return;
     rxAudioAviso.set(rxKey, agora);
     const estado = pc.connectionState ? `, ${pc.connectionState}` : '';
+    const alvo = janela.alvoMs != null ? ` (alvo ${Math.round(janela.alvoMs)} ms)` : '';
+    const buffer = janela.bufferMs != null ? `, buffer ${Math.round(janela.bufferMs)} ms${alvo}` : '';
     console.warn(`[diag] audio recebido de #${peerId} ${kind} (pc ${pcNumero.get(pc)}${estado}): `
       + `${Math.round(janela.concealedPct)}% inventado (${Math.round(janela.silentPct)}% silencio), `
-      + `${janela.eventos} buraco(s)${janela.rtpParado ? ', RTP parado' : ''}`);
+      + `${janela.eventos} buraco(s)${janela.rtpParado ? ', RTP parado' : ''}${buffer}`);
   }
   // Saude local so pertence a PC que a produziu. Reconexao ou falta de
   // medida valida nao podem renovar a amostra anterior no view-state.
@@ -625,6 +632,10 @@
   // A porta dos quadros vem do preload por postMessage (nao atravessa o contextBridge).
   window.addEventListener('message', (ev) => {
     if (ev.data === 'golive:nativo-porta' && ev.ports && ev.ports.length) salaNativa.aoPorta(ev.ports[0]);
+    // A porta de uma captura de som no servico de audio (preload.js): vai a worklet dela.
+    if (ev.source === window && ev.data?.tipo === 'golive:audio-porta' && ev.ports?.length) {
+      receberPortaAudio(ev.data.captureId, ev.ports[0]);
+    }
   });
 
   function connKeyOf(peerId, kind) {
@@ -2093,6 +2104,11 @@
       stopAnnotOverlay();
       ui.grid.removeTile('me');
     }
+    // A tela parou: o envio nativo dela tambem, inclusive uma partida ainda no main (sem isto ela terminava e
+    // ofertava com a sinalizacao da sala seguinte, onde os mesmos ids sao outras pessoas). Sem aviso: a sala
+    // ja esta sendo desmontada, e numa reconexao a sinalizacao corrente e a da sessao nova. Depois do
+    // localStream = null, para a devolucao do WebRTC (aoCobertura) nao mexer na malha de outra sessao.
+    salaNativa.pararEnvio({ avisar: false }).catch((err) => console.warn('[nativo] parar falhou:', err));
     if (cameraStream) {
       cameraStream.getTracks().forEach((t) => t.stop());
       cameraStream = null;
@@ -4865,10 +4881,12 @@
   // bloqueio por build, o app tenta e avisa). Uma recusa nunca amplia
   // a captura de uma janela para o sistema inteiro.
   //
-  // O audio chega aqui como PCM float32 cru via IPC (main -> renderer), nao
-  // como uma MediaStreamTrack pronta -- pcm-injector-worklet.js e a ponte
-  // que injeta essas amostras num AudioWorkletNode de verdade, que da pra
-  // conectar num grafo do Web Audio (e dali, misturar e virar uma track).
+  // O audio chega como PCM float32 cru, nao como uma MediaStreamTrack pronta --
+  // pcm-injector-worklet.js e a ponte que injeta essas amostras num
+  // AudioWorkletNode de verdade, que da pra conectar num grafo do Web Audio (e
+  // dali, misturar e virar uma track). Pelo servico de audio (dez/2026,
+  // src/main/audioservico.js) o PCM vem por uma MessagePort direto a worklet,
+  // sem passar por esta thread; pelo caminho antigo, via IPC (main -> renderer).
 
   let pcmAudioContext = null;
   let pcmWorkletModule = null; // promise, carregado uma unica vez
@@ -4876,6 +4894,8 @@
   const pcmNodesByCapture = new Map(); // captureId -> AudioWorkletNode
   const pcmPoolsByCapture = new Map(); // captureId -> planos reutilizados no renderer
   const pcmAvisoFinal = new Map(); // captureId -> emite o aviso pendente e desliga o timer dele
+  const pcmPortasPendentes = new Map(); // captureId -> porta do servico que chegou antes do node
+  const PCM_PORTAS_PENDENTES_MAX = 8;
 
   function getPcmAudioContext() {
     if (!pcmAudioContext) pcmAudioContext = new AudioContext({ sampleRate: 48000 });
@@ -4887,6 +4907,25 @@
     if (!pcmWorkletModule) pcmWorkletModule = ctx.audioWorklet.addModule('pcm-injector-worklet.js');
     await pcmWorkletModule;
     return ctx;
+  }
+
+  /** A porta do servico de audio de uma captura: vai a worklet do node dela, que le o PCM direto dali. Pode
+   * chegar antes do node (a resposta do startCapture e a porta vem por caminhos diferentes) e de novo para o
+   * mesmo id, se o servico cair e religar a captura (a worklet troca de porta). */
+  function receberPortaAudio(captureId, porta) {
+    const node = pcmNodesByCapture.get(captureId);
+    if (node) {
+      node.port.postMessage({ tipo: 'porta', porta }, [porta]);
+      return;
+    }
+    pcmPortasPendentes.get(captureId)?.close();
+    pcmPortasPendentes.set(captureId, porta);
+    // Porta de uma captura que acabou antes do node nao fica guardada para sempre.
+    if (pcmPortasPendentes.size > PCM_PORTAS_PENDENTES_MAX) {
+      const [id, velha] = pcmPortasPendentes.entries().next().value;
+      velha.close();
+      pcmPortasPendentes.delete(id);
+    }
   }
 
   window.golive.onAudioChunk((captureId, samples, channels) => {
@@ -4910,26 +4949,35 @@
   function startNativeProcessAudioNode(ctx, pid, exclude, signal) {
     return audioCapture.startNativeNode({
       api: window.golive, pid, exclude, signal,
-      createNode: () => new AudioWorkletNode(ctx, 'pcm-injector', { outputChannelCount: [2] }),
-      register(captureId, node) {
+      // Pelo servico, o ring usa o alvo menor (RING_SERVICO na worklet): a porta quase nao tem jitter.
+      createNode: (_captureId, r) => new AudioWorkletNode(ctx, 'pcm-injector', {
+        outputChannelCount: [2], processorOptions: { servico: Boolean(r?.servico) } }),
+      register(captureId, node, r) {
+        const caminho = r?.servico ? 'servico' : 'main';
         const pool = new window.GoLive.pcmPlanar.PcmPlanarPool();
         let ultimoAvisoPcm = 0;
         let avisoPendente = null;
         let timerAvisoPcm = null;
+        let ultimoRelatorio = null; // o mais novo, de rotina ou de evento: base do resumo do fim
+        const ms = (quadros) => Math.round(((quadros || 0) / 48000) * 1000);
         const avisar = (d) => {
           ultimoAvisoPcm = Date.now();
-          const ms = (quadros) => Math.round(((quadros || 0) / 48000) * 1000);
+          const via = d.via || caminho; // a do servico que seguiu no main sai como main
           // Contadores acumulados da captura: corte = sobra descartada pelo
           // teto; falta = o ring secou e o som voltou em ate 1 s (buracos, ms
           // somados); pausa = a fonte calou por mais que isso, nao e falta;
-          // deriva = quadros tirados/postos pelo ajuste de relogio.
-          console.warn(`[diag] audio nativo: atraso ${ms(d.backlogFrames)}ms, ${d.droppedFrames} cortes, `
-            + `${d.underruns || 0} faltas (${ms(d.underrunFrames)}ms), ${d.pausas || 0} pausas, `
-            + `deriva +${d.aceleradoFrames || 0}/-${d.esticadoFrames || 0} (captura ${captureId})`);
+          // deriva = quadros tirados/postos pelo ajuste de relogio; alvo = o do ring agora (no servico, sobe
+          // com a falta ate 60 ms).
+          console.warn(`[diag] audio nativo: atraso ${ms(d.backlogFrames)}ms (alvo ${ms(d.alvoFrames)}ms), `
+            + `${d.droppedFrames} cortes, ${d.underruns || 0} faltas (${ms(d.underrunFrames)}ms), `
+            + `${d.pausas || 0} pausas, `
+            + `deriva +${d.aceleradoFrames || 0}/-${d.esticadoFrames || 0} (captura ${captureId}, ${via})`);
         };
         node.port.onmessage = (event) => {
           const d = event.data || {};
           if (typeof d.droppedFrames !== 'number') return;
+          ultimoRelatorio = d;
+          if (d.rotina) return; // sem corte, falta nem pausa nova: so o atraso, para o resumo
           const espera = ultimoAvisoPcm + PCM_DROP_LOG_MS - Date.now();
           if (espera <= 0) {
             avisoPendente = null;
@@ -4957,13 +5005,29 @@
           const pendente = avisoPendente;
           avisoPendente = null;
           if (pendente) avisar(pendente);
+          // Resumo da captura (dez/2026): o atraso que o ring somou ao som de quem transmite, e o saldo.
+          const d = ultimoRelatorio;
+          if (!d?.quanta) return;
+          const duracao = Math.round((d.quanta * 128) / 48000);
+          const via = d.via || caminho; // o caminho no fim: a do servico que seguiu no main sai como main
+          console.info(`[diag] audio nativo: fim da captura ${captureId} (${via}), ${duracao} s, atraso medio `
+            + `${ms(d.backlogMedioFrames)}ms (max ${ms(d.backlogMaxFrames)}ms), ${d.droppedFrames} cortes, `
+            + `${d.underruns || 0} faltas (${ms(d.underrunFrames)}ms), ${d.pausas || 0} pausas, `
+            + `alvo ${ms(d.alvoFrames)}ms`);
         });
         pcmNodesByCapture.set(captureId, node);
         pcmPoolsByCapture.set(captureId, pool);
+        const porta = pcmPortasPendentes.get(captureId);
+        if (porta) {
+          pcmPortasPendentes.delete(captureId);
+          node.port.postMessage({ tipo: 'porta', porta }, [porta]);
+        }
       },
       unregister(captureId) {
         pcmAvisoFinal.get(captureId)?.();
         pcmAvisoFinal.delete(captureId);
+        pcmPortasPendentes.get(captureId)?.close();
+        pcmPortasPendentes.delete(captureId);
         pcmNodesByCapture.delete(captureId);
         pcmPoolsByCapture.delete(captureId);
       },
@@ -5522,12 +5586,13 @@
       ui.annotations.clearSurface('me');
       currentSourceId = newSourceId;
       if (salaNativa.enviando) {
-        // O exe captura a fonte por conta propria: troca de fonte e sobe de novo, com oferta nova.
+        // O exe captura a fonte por conta propria: troca de fonte e sobe de novo, com oferta nova. Direto, sem
+        // `pararEnvio().then(...)`: um Parar no meio desse encadeamento ligava a fonte nova depois dele, e
+        // outra troca no meio nao via envio nenhum e deixava a primeira ligar (revisao de 18/12/2026).
         const q = qualityFor('screen');
         const peers = [...(currentSession?.mesh.peers.keys() ?? [])].map(String);
-        salaNativa.pararEnvio()
-          .then(() => salaNativa.iniciarEnvio({ sourceId: newSourceId, fps: q.fps, kbps: Math.round(q.bitrate / 1000),
-            altura: q.height, peers }))
+        salaNativa.iniciarEnvio({ sourceId: newSourceId, fps: q.fps, kbps: Math.round(q.bitrate / 1000),
+          altura: q.height, peers, pausado: sharePaused })
           .catch((err) => console.warn('[nativo] troca de fonte falhou:', err));
       }
       if (plan.overlayShouldReopen) {
